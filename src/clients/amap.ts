@@ -22,7 +22,8 @@ const REST = 'https://restapi.amap.com/'
 //      resolve 刚写下的 geocode 缓存，省掉重复请求）；
 //   3. 错误分类 + 重试：10020/10021（QPS 超限）标记为可重试，在客户端内
 //      退避重试；10022/10023（日配额超限）重试无意义，直接给出友好中文
-//      提示。上层工具仍可捕获 AmapQuotaError 做降级（见 tools/routes.ts）。
+//      提示。上层工具按"任何高德失败都降级免费源"处理（见 tools/routes.ts），
+//      不区分是不是配额错误。
 // ---------------------------------------------------------------------------
 
 /** 配额类错误（QPS 或日配额超限）。retryable=true 时短期内重试可能成功
@@ -364,8 +365,20 @@ export class AmapClient {
    * @param info - 高德 `info` 文案。
    */
   private throwAmapError(infocode: string, info: string): never {
+    // key 类型不匹配是**最常见**的用户错误，而且报错文本最没有指向性，所以单独
+    // 识别并把"该申请哪种 key"直接说出来。实测高德的原文是
+    // `USERKEY_PLAT_NOMATCH`（USERKEY 连写，中间没有下划线）——按
+    // `USER_KEY_PLAT_NOMATCH` 去匹配会漏判，用户只看到裸的 `Amap API error
+    // 10009`（见 issue #21：报告人最后只能自己试出"要选 Web 服务"）。
+    if (infocode === '10009' || /USER_?KEY_PLAT_NOMATCH/i.test(info)) {
+      throw new Error(
+        `高德 key 类型不匹配（${infocode}: ${info}）。插件调用的是「Web 服务」API，`
+        + '必须在 https://console.amap.com/dev/key/app 创建一个「Web 服务」类型的 key'
+        + '（不是「Web 端(JS API)」，也不是「iOS/Android 平台」的 key），再填进插件配置。',
+      )
+    }
     // Key-related errors are the most common user mistake — guide them to fix it.
-    if (infocode === '10001' || infocode === '10003' || /INVALID_USER_KEY|USER_KEY_PLAT_NOMATCH/i.test(info)) {
+    if (infocode === '10001' || infocode === '10003' || /INVALID_USER_KEY/i.test(info)) {
       throw new Error(`高德 key 无效或未生效（${infocode}: ${info}）。请检查插件配置中的 amapKey 是否正确，或前往 https://console.amap.com/dev/key/app 重新申请。`)
     }
     // 配额类错误：QPS 超限（10020/10021）可重试，日配额超限（10022/10023）不可。
@@ -605,13 +618,15 @@ export class AmapClient {
     if (!first) throw new Error(`Amap could not geocode address: ${address}`)
     const [lng, lat] = first.location.split(',').map(Number)
     if (!Number.isFinite(lng) || !Number.isFinite(lat)) throw new Error('Amap geocode returned invalid location')
+    const district = optionalText(first.district)
+    const adcode = optionalText(first.adcode)
     return {
       provider: 'amap',
       formatted: first.formatted_address ?? address,
       location: [lng, lat],
       city: normalizeCity(first.city, first.province),
-      district: first.district,
-      adcode: first.adcode,
+      ...(district !== undefined ? { district } : {}),
+      ...(adcode !== undefined ? { adcode } : {}),
     }
   }
 
@@ -627,15 +642,20 @@ export class AmapClient {
     const re = body.regeocode
     if (!re) throw new Error('Amap reverse geocode returned no result')
     const comp = re.addressComponent
+    const district = optionalText(comp?.district)
+    const province = optionalText(comp?.province)
+    const township = optionalText(comp?.township)
+    const adcode = optionalText(comp?.adcode)
     return {
       provider: 'amap',
       formatted: re.formatted_address ?? formatLngLat(location),
       location,
       city: normalizeCity(comp?.city, comp?.province),
-      district: comp?.district,
-      province: comp?.province,
-      township: comp?.township,
-      adcode: comp?.adcode,
+      // 可选字段缺失时整键省略：写 undefined 会让整次工具输出无法序列化。
+      ...(district !== undefined ? { district } : {}),
+      ...(province !== undefined ? { province } : {}),
+      ...(township !== undefined ? { township } : {}),
+      ...(adcode !== undefined ? { adcode } : {}),
     }
   }
 
@@ -643,22 +663,13 @@ export class AmapClient {
   async poiSearch(keywords: string, opts: { region?: string; cityLimit?: boolean }, signal: AbortSignal): Promise<PoiResult[]> {
     const region = opts.region ?? ''
     const cacheKey = `poi:text:${keywords}:${region}:${opts.cityLimit ? '1' : '0'}`
-    const body = await this.request<{ pois: Array<{ name: string; location: string; type?: string; address?: string; tel?: string }> }>(
+    const body = await this.request<{ pois: Array<Record<string, unknown>> }>(
       'v5/place/text',
       { keywords, region, city_limit: opts.cityLimit ? 'true' : 'false' },
       signal,
       { cache: this.poiCache, cacheKey },
     )
-    return (body.pois ?? []).map((p) => {
-      const [lng, lat] = p.location.split(',').map(Number)
-      return {
-        name: p.name,
-        location: [lng, lat],
-        type: p.type,
-        address: p.address,
-        tel: p.tel,
-      }
-    })
+    return (body.pois ?? []).flatMap((p) => toPoi(p))
   }
 
   /** POI around search (nearest first by default). */
@@ -666,7 +677,7 @@ export class AmapClient {
     const radius = opts.radiusM ? String(opts.radiusM) : ''
     const types = opts.types ?? ''
     const cacheKey = `poi:around:${formatLngLat(location)}:${keywords}:${radius}:${types}`
-    const body = await this.request<{ pois: Array<{ name: string; location: string; type?: string; address?: string; tel?: string; distance?: string }> }>(
+    const body = await this.request<{ pois: Array<Record<string, unknown>> }>(
       'v5/place/around',
       {
         location: formatLngLat(location),
@@ -677,17 +688,7 @@ export class AmapClient {
       signal,
       { cache: this.poiCache, cacheKey },
     )
-    return (body.pois ?? []).map((p) => {
-      const [lng, lat] = p.location.split(',').map(Number)
-      return {
-        name: p.name,
-        location: [lng, lat],
-        type: p.type,
-        address: p.address,
-        tel: p.tel,
-        distanceM: p.distance ? Number(p.distance) : undefined,
-      }
-    })
+    return (body.pois ?? []).flatMap((p) => toPoi(p, true))
   }
 }
 
@@ -701,4 +702,69 @@ function normalizeCity(city: unknown, province?: unknown): string {
   const value = Array.isArray(city) ? city[0] : city
   if (typeof value === 'string' && value) return value
   return typeof province === 'string' && province ? province : ''
+}
+
+/**
+ * 把高德的"标量或数组"字段读成一个非空字符串；空值得到 `undefined`。
+ *
+ * v5 对**没有值**的字段返回空数组 `[]`（不是 `""`）。工具输出 schema 把这些
+ * 字段声明为 string，原样透传会让整次调用以 `value is not lossless JSON` 失败
+ * （实测 issue #20：`map_poi_search` 100% 失败）。数组取首元素，空串当缺失。
+ *
+ * 缺失时返回 `undefined` 而不是 `''`，是为了让调用方"整键省略"——给可选字段写
+ * `undefined` 同样无法无损序列化。
+ *
+ * @param value - 高德原始字段。
+ * @returns 非空字符串，或 undefined 表示"没有值"。
+ */
+function optionalText(value: unknown): string | undefined {
+  const first = Array.isArray(value) ? value[0] : value
+  if (typeof first !== 'string') return undefined
+  const trimmed = first.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+/**
+ * 把高德的 `"lng,lat"` 字段读成坐标；非法或缺字段得到 `undefined`。
+ *
+ * 旧代码直接 `p.location.split(',')`，高德偶尔不返回该字段时会抛错或产出
+ * `NaN`——而 `NaN` 同样无法无损序列化。
+ *
+ * @param raw - 高德 `location` 字段。
+ * @returns 合法坐标，或 undefined。
+ */
+function parseLocationField(raw: unknown): LngLat | undefined {
+  return parseAmapLocation(typeof raw === 'string' ? raw : undefined)
+}
+
+/**
+ * 把一条高德 POI 记录投影成 `PoiResult`；坐标缺失时返回 `[]` 以便调用方丢弃它。
+ *
+ * 返回数组而不是对象是为了让 `flatMap` 一行筛掉坏记录（照 issue #20 的建议）：
+ * 一条没有坐标的记录对用户没有意义，但让整批结果失败更糟。
+ *
+ * @param p - 高德 POI 原始记录。
+ * @param withDistance - 周边搜索时读 `distance`。
+ * @returns 单元素数组，或空数组表示该记录不可用。
+ */
+function toPoi(p: Record<string, unknown>, withDistance = false): PoiResult[] {
+  const location = parseLocationField(p.location)
+  if (!location) return []
+  const item: PoiResult = {
+    // name 是必填字段：缺了也要给字符串，否则卡片与 schema 都会缺列。
+    name: optionalText(p.name) ?? '',
+    location,
+  }
+  // 可选字段"没有值"时整键省略——写成 `undefined` 会让整次输出失败。
+  const type = optionalText(p.type)
+  if (type !== undefined) item.type = type
+  const address = optionalText(p.address)
+  if (address !== undefined) item.address = address
+  const tel = optionalText(p.tel)
+  if (tel !== undefined) item.tel = tel
+  if (withDistance) {
+    const distance = Number(optionalText(p.distance))
+    if (Number.isFinite(distance) && distance > 0) item.distanceM = distance
+  }
+  return [item]
 }

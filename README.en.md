@@ -248,7 +248,8 @@ The static map is fetched **by the host** and the browser only receives a local 
 Degradation is always **stated**, never silent and never faked:
 
 - **No key**: driving / walking / bicycling work (OSRM); transit and POI search return Chinese guidance saying a key is required, with the application link; unstable Chinese geocoding suggests passing `"lng,lat"` coordinates or configuring a key.
-- **Key present but failing**: errors stay actionable (wrong key type, quota exceeded, unreachable network are all named).
+- **Key present but failing (for any reason)**: driving / walking / bicycling **fall back automatically** to the free OSRM source, and the result states why at the top (e.g. `Amap unavailable, fell back to the free open-source routing source (Amap key type mismatch (10009: …))`) — you still get a usable route, but you immediately know the key needs fixing. Transit has no free source, so it fails with an actionable message (reason + switch to driving/walking/bicycling).
+- **Wrong key type**: `10009 / USERKEY_PLAT_NOMATCH` explicitly says to request a **"Web Service"** key (not "Web (JS API)"), instead of surfacing a bare error code.
 - The free sources' CJK weakness is a **deliberate design choice**: instead of trying to "fix" it, the plugin points at a clear remedy.
 
 ## Known limitations

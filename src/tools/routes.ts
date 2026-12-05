@@ -3,7 +3,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { AmapQuotaError, type AmapClient } from '../clients/amap.js'
+import type { AmapClient } from '../clients/amap.js'
 import type { OsrmClient } from '../clients/osrm.js'
 import type { LngLat, RouteResult } from '../types.js'
 import { parseLngLat } from '../types.js'
@@ -41,6 +41,8 @@ interface RouteValue {
   toName?: string
   steps: Array<{ instruction: string; distanceM: number; durationS: number }>
   alternatives?: Array<{ provider: string; distanceM: number; durationS: number }>
+  /** 降级说明（例如"高德不可用，已降级到免费源"）；正常结果没有这个键。 */
+  notice?: string
 }
 
 /**
@@ -99,6 +101,31 @@ export function routeCardMeta(value: RouteValue): RouteCardMeta {
 interface PlaceNames {
   fromName?: string
   toName?: string
+}
+
+/**
+ * 把任意抛出值收成一句可读文本（降级说明里要引用原因）。
+ * @param err - 捕获到的异常。
+ * @returns 错误消息；非 Error 值退成字符串化结果。
+ */
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/**
+ * 从高德错误里摘出"一句话原因"，用于降级说明。
+ *
+ * 完整的 key 指引有两行长，塞进降级提示会把分段指引挤下去；这里只取
+ * 错误码 + 首个句号之前的部分（`高德 key 类型不匹配（10009: …）。` → 保留到句号）。
+ *
+ * @param err - 捕获到的异常。
+ * @returns 简短原因（不超过一句）。
+ */
+function briefReason(err: unknown): string {
+  const text = errorText(err)
+  const stop = text.indexOf('。')
+  const first = stop > 0 ? text.slice(0, stop) : text
+  return first.length > 60 ? `${first.slice(0, 60)}…` : first
 }
 
 /** 统一拼装工具返回值：三个返回点（高德/降级 OSRM/纯 OSRM）共用一份。 */
@@ -186,6 +213,7 @@ function routeTool(
           },
           fromName: { type: 'string' },
           toName: { type: 'string' },
+          notice: { type: 'string' },
           steps: {
             type: 'array',
             items: {
@@ -234,6 +262,9 @@ function routeTool(
         const lines = [
           `${providerName} 路线：${distanceText}${durationText}`,
         ]
+        // 降级说明放在最前面几行：用户（和模型）必须知道这条不是高德算的，
+        // 往往也意味着 amapKey 需要修。
+        if (v.notice) lines.push(`⚠️ ${v.notice}`)
         // 回显解析后的起终点名称。坐标入参时这两个名字是**我们按坐标反查出来的**，
         // 模型自己看不到（它的参数里只有一串数字）——实测踩坑：模型为补全分段
         // 指引而地理编码了别的路口，却拿它当了起点，于是"算出来的路线"和它想讲
@@ -279,11 +310,13 @@ function routeTool(
         origin = parseLngLat(args.origin) ?? (await clients.resolve(args.origin, exec.signal))
         destination = parseLngLat(args.destination) ?? (await clients.resolve(args.destination, exec.signal))
       } catch (err) {
-        // 地址解析阶段的高德配额超限：没有坐标就无法降级，转成可操作提示。
-        if (err instanceof AmapQuotaError) {
-          throw new Error(`地址解析暂时不可用（${err.message}）。请稍后重试，或直接提供 "lng,lat" 坐标。`)
-        }
-        throw err
+        // 地址解析阶段失败：没有坐标就无从降级（OSRM 也要坐标），所以只能把
+        // 高德的原因讲清楚，并给出"直接给坐标"这条出路。key 配错（10009）这类
+        // 错误同样落在这里——裸抛错误码对用户没有意义。
+        throw new Error(
+          `无法解析起点/终点（${errorText(err)}）。请检查 amapKey 是否为「Web 服务」类型的 key`
+          + '（https://console.amap.com/dev/key/app），或直接提供 "lng,lat" 坐标。',
+        )
       }
 
       // 起终点名称：模型常常先用 map_geocode 把地名换成坐标再调路线工具，
@@ -298,18 +331,10 @@ function routeTool(
       // Provider priority: Amap → OSRM free fallback.
       if (clients.amap) {
         try {
-          let city1: string | undefined
-          let city2: string | undefined
-          try {
-            city1 = mode === 'transit' ? await clients.resolveCity(args.origin, exec.signal) : undefined
-            city2 = mode === 'transit' ? await clients.resolveCity(args.destination, exec.signal) : undefined
-          } catch (err) {
-            // 城市解析也受高德配额影响；公交没有 city 无法请求，但非公交不受影响。
-            if (err instanceof AmapQuotaError && mode === 'transit') {
-              throw new Error(`公交路线需要城市解析，但高德暂不可用（${err.message}）。请稍后重试，或改用驾车/步行/骑行路线（自动降级 OSRM 免费源）。`)
-            }
-            throw err
-          }
+          // 公交需要 city1/city2；解析失败也走同一个 catch（下面的降级/提示逻辑
+          // 对"key 错"和"配额超限"是同一套处置）。
+          const city1 = mode === 'transit' ? await clients.resolveCity(args.origin, exec.signal) : undefined
+          const city2 = mode === 'transit' ? await clients.resolveCity(args.destination, exec.signal) : undefined
           const result = await clients.amap.route(origin, destination, mode, { city1, city2 }, exec.signal)
           const out: RouteValue & { waypoints?: string } = routeValue(result, names)
           if (args.waypoints && mode === 'driving') {
@@ -317,16 +342,29 @@ function routeTool(
           }
           return out
         } catch (err) {
-          // 高德配额超限（QPS/日配额）：非公交模式自动降级 OSRM 兜底，
-          // 公交无免费兜底源，给用户可操作的提示。
-          if (err instanceof AmapQuotaError) {
-            if (mode === 'transit') {
-              throw new Error(`高德公交路线暂不可用（${err.message}）。请稍后重试，或改用驾车/步行/骑行路线（自动降级 OSRM 免费源）。`)
-            }
-            const result = await clients.osrm!.route(origin, destination, osrmProfile, exec.signal)
-            return routeValue(result, names)
+          // 高德这条路走不通时，非公交模式一律降级 OSRM 免费源——不只是配额
+          // 超限。实测 issue #21：key 类型配错（10009 USERKEY_PLAT_NOMATCH）时
+          // 旧代码把高德的错误直接抛到脸上，连本来有免费兜底的驾车路线也全废，
+          // 用户看到的只是裸错误码。降级时把原因带进可见文本，否则用户会以为
+          // 一切正常、永远不知道自己的 key 是错的。
+          if (exec.signal.aborted) throw err
+          if (mode === 'transit') {
+            // 公交没有免费兜底源，只能给可操作提示。
+            throw new Error(
+              `高德公交路线不可用（${errorText(err)}）。公交/地铁没有免费数据源，请修好 amapKey 后重试，`
+              + '或改用驾车/步行/骑行路线（这几个会自动降级到免费源）。',
+            )
           }
-          throw err
+          const result = await clients.osrm!.route(origin, destination, osrmProfile, exec.signal)
+          const out: RouteValue = routeValue(result, names)
+          // 只带一句简短原因：完整的高德错误往往很长（那条 key 指引就有两行），
+          // 整段塞进降级说明会让一行提示淹没后面的分段指引。
+          out.notice = `高德不可用，已自动降级到开源免费路线源（${briefReason(err)}）。`
+          if (args.waypoints && mode === 'driving') {
+            // OSRM 不支持途经点，明确说出来而不是静默丢掉。
+            out.notice += '注：免费源不支持途经点，返回的是起终点直达路线。'
+          }
+          return out
         }
       }
 

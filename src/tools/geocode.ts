@@ -6,12 +6,39 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AmapClient } from '../clients/amap.js'
 import type { NominatimClient } from '../clients/nominatim.js'
 import type { PhotonClient } from '../clients/photon.js'
+import type { GeocodeResult } from '../types.js'
 import { parseLngLat } from '../types.js'
 
 export interface GeocodeClients {
   amap?: AmapClient
   nominatim?: NominatimClient
   photon?: PhotonClient
+}
+
+/**
+ * 把地理编码结果投影成工具输出，**只写有值的可选键**。
+ *
+ * 宿主在 schema 校验之前先对返回值做无损 JSON 快照，任何一个属性是
+ * `undefined` 都会让整次调用报 "value is not lossless JSON"——而地理编码的
+ * `city` / `district` 在免费源（Photon/Nominatim）和部分高德响应里本来就可能缺。
+ *
+ * @param r - 归一化后的地理编码结果。
+ * @returns 可直接作为工具输出的对象。
+ */
+function geocodeValue(r: GeocodeResult): {
+  provider: string
+  formatted: string
+  location: GeocodeResult['location']
+  city?: string
+  district?: string
+} {
+  return {
+    provider: r.provider,
+    formatted: r.formatted,
+    location: r.location,
+    ...(r.city !== undefined ? { city: r.city } : {}),
+    ...(r.district !== undefined ? { district: r.district } : {}),
+  }
 }
 
 export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disposers: Array<() => void> = []): void {
@@ -55,7 +82,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
         }
         if (clients.amap) {
           const r = await clients.amap.geocode(args.address, exec.signal)
-          return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+          return geocodeValue(r)
         }
         // Free sources (Photon/Nominatim) are unreliable for Chinese addresses.
         // Try them, but convert any failure into an actionable prompt.
@@ -63,7 +90,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
         if (clients.photon) {
           try {
             const r = await clients.photon.geocode(args.address, exec.signal)
-            return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+            return geocodeValue(r)
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err)
           }
@@ -71,7 +98,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
         if (clients.nominatim) {
           try {
             const r = await clients.nominatim.geocode(args.address, exec.signal)
-            return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+            return geocodeValue(r)
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err)
           }
@@ -114,13 +141,13 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
         if (!coord) throw new Error(`无效的经纬度格式：${args.location}（应为 "lng,lat"）`)
         if (clients.amap) {
           const r = await clients.amap.reverseGeocode(coord, exec.signal)
-          return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+          return geocodeValue(r)
         }
         let lastError: string = '免费地理编码服务不可用'
         if (clients.photon) {
           try {
             const r = await clients.photon.reverseGeocode(coord, exec.signal)
-            return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+            return geocodeValue(r)
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err)
           }
@@ -128,7 +155,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
         if (clients.nominatim) {
           try {
             const r = await clients.nominatim.reverseGeocode(coord, exec.signal)
-            return { provider: r.provider, formatted: r.formatted, location: r.location, city: r.city, district: r.district }
+            return geocodeValue(r)
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err)
           }

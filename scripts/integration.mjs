@@ -38,6 +38,17 @@ const ctx = new Context()
 const tools = new StubToolsRegistry()
 ctx.provide('tools', tools)
 
+// 这个脚本断言的是**零 key 路径**（OSRM + 免费地理编码），而 `buildClients` 的
+// 优先级是"配置文件 → schema 默认值"：只要开发者本机有
+// `~/.dsh-map-tools/config.json`（配过真实 key），它就会盖掉下面这个
+// `provider: 'osm'`，于是这里实际走的是高德，断言 `provider === 'osrm'` 必然失败。
+// 实测过：在有配置文件的机器上，未修改的基线同样失败——这是脚本自身的缺陷，
+// 不是被测代码的问题。
+//
+// 用脚本文档化的 `DSH_MAP_TOOLS_CONFIG` 指向一个不存在的路径来隔离本机状态
+// （`readConfig` 对 ENOENT 返回 `{}`，于是只剩 schema 默认值）。
+process.env.DSH_MAP_TOOLS_CONFIG = path.join(pkgRoot, '.integration-no-config.json')
+
 const config = plugin.Config({ provider: 'osm', timeoutMs: 20000, language: 'zh' })
 plugin.apply(ctx, config)
 

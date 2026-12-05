@@ -7,6 +7,30 @@ import { registerPoiTool } from '../src/tools/poi.js'
 import { AmapQuotaError } from '../src/clients/amap.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 
+/**
+ * 宿主在 `createSuccessResult` 里先 `snapshotJsonValue(value)`，失败就整次调用报
+ * "value is not lossless JSON"——早于 schema 校验。规则等价于下面的递归检查：
+ * 值非 null 且不是 object 时必须是 boolean/string/有限 number，对象的每个自持
+ * 属性都要满足同一规则，数组元素同理。
+ *
+ * 这里不 import `@deepseek-ai/dsh-util-values`：它只是 dsh-tools 的传递依赖，
+ * 不是本包的 devDependency，直接 import 等于隐式依赖未声明的包。
+ *
+ * @param value - 候选值。
+ * @returns 是否是宿主要求的无损 JSON 值。
+ */
+function isLosslessJson(value: unknown): boolean {
+  if (value === null) return true
+  if (typeof value === 'boolean' || typeof value === 'string') return true
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0)
+  if (typeof value !== 'object') return false
+  if (Array.isArray(value)) {
+    if (Reflect.ownKeys(value).length !== value.length + 1) return false
+    return value.every(isLosslessJson)
+  }
+  return Object.values(value as Record<string, unknown>).every(isLosslessJson)
+}
+
 /** Minimal tools registry stub: captures definitions, returns disposers. */
 class StubTools {
   registered = new Map<string, ToolDefinition>()
@@ -349,6 +373,80 @@ describe('起终点可读名称（坐标入参时反查）', () => {
   })
 })
 
+describe('工具输出必须是宿主要求的无损 JSON（issue #20 的失败面）', () => {
+  const execCtx = { signal: new AbortController().signal } as never
+
+  it('map_poi_search 在 POI 字段为空数组/缺距离时仍产出合法输出', async () => {
+    const { ctx, tools } = makeContext()
+    // 高德 v5 的真实形状：无值字段是 []，且部分记录没有 distance。
+    const amap = {
+      poiSearch: async () => [
+        { name: '鲁菜馆', location: [121.510731, 31.239169], type: '', address: '', tel: '' },
+      ],
+      poiAround: async () => [
+        { name: '便利店', location: [116.47, 39.91], type: '购物', address: '', tel: '' },
+      ],
+    }
+    registerPoiTool(ctx, { amap: amap as never, resolve: noopResolve }, [])
+    const def = tools.registered.get('map_poi_search')!
+
+    for (const args of [
+      { keywords: '鲁菜', region: '上海' },
+      { keywords: '便利店', location: '116.47,39.91', radiusM: 500 },
+    ]) {
+      const result = await def.execute(args as never, execCtx)
+      expect(isLosslessJson(result), `args=${JSON.stringify(args)} 的输出必须无损`).toBe(true)
+      expect(validateJsonSchemaValue(def.output.schema, result, 'value')).toEqual([])
+    }
+  })
+
+  it('map_poi_search 不给没有距离的记录写 distanceM 键', async () => {
+    const { ctx, tools } = makeContext()
+    registerPoiTool(ctx, {
+      amap: { poiAround: async () => [{ name: '便利店', location: [116.47, 39.91], type: '购物', address: '', tel: '' }] } as never,
+      resolve: noopResolve,
+    }, [])
+    const def = tools.registered.get('map_poi_search')!
+
+    const result = (await def.execute({ keywords: '便利店', location: '116.47,39.91' }, execCtx)) as {
+      results: Array<Record<string, unknown>>
+    }
+
+    expect(Object.hasOwn(result.results[0]!, 'distanceM')).toBe(false)
+  })
+
+  it('map_geocode 在地理编码结果缺少可选字段时仍产出合法输出', async () => {
+    const { ctx, tools } = makeContext()
+    // 只给必填字段：古代的 city/district/adcode 缺失即 undefined。
+    registerGeocodeTools(ctx, {
+      amap: {
+        geocode: async () => ({ provider: 'amap', formatted: '某地', location: [116.4, 39.9] }),
+      } as never,
+    }, [])
+    const def = tools.registered.get('map_geocode')!
+
+    const result = await def.execute({ address: '某地' }, execCtx)
+
+    expect(isLosslessJson(result)).toBe(true)
+    expect(validateJsonSchemaValue(def.output.schema, result, 'value')).toEqual([])
+  })
+
+  it('map_reverse_geocode 在 addressComponent 缺失时仍产出合法输出', async () => {
+    const { ctx, tools } = makeContext()
+    registerGeocodeTools(ctx, {
+      amap: {
+        reverseGeocode: async () => ({ provider: 'amap', formatted: '某坐标附近', location: [116.4, 39.9] }),
+      } as never,
+    }, [])
+    const def = tools.registered.get('map_reverse_geocode')!
+
+    const result = await def.execute({ location: '116.4,39.9' }, execCtx)
+
+    expect(isLosslessJson(result)).toBe(true)
+    expect(validateJsonSchemaValue(def.output.schema, result, 'value')).toEqual([])
+  })
+})
+
 describe('route tool OSRM fallback on Amap quota errors', () => {
   const execCtx = { signal: new AbortController().signal } as never
 
@@ -379,6 +477,112 @@ describe('route tool OSRM fallback on Amap quota errors', () => {
   it('transit reports a friendly message instead of falling back', async () => {
     const { tools } = amapQuotaClients()
     const def = tools.registered.get('map_transit_route')!
-    await expect(def.execute({ origin: '0,0', destination: '1,1' }, execCtx)).rejects.toThrow(/自动降级 OSRM/)
+    // 公交没有免费兜底源：报错要含原因 + "改用驾车"这条出路。
+    await expect(def.execute({ origin: '0,0', destination: '1,1' }, execCtx)).rejects.toThrow(/CUQPS_HAS_EXCEEDED|改用驾车/)
+  })
+})
+
+describe('高德不可用（key 类型配错）时的降级', () => {
+  const execCtx = { signal: new AbortController().signal } as never
+
+  /**
+   * 高德拒绝请求（非配额类的 key 错误），OSRM 可用。
+   * issue #21 的实测：key 类型配错后连有免费兜底的驾车路线也全废，
+   * 报告人看到的是 "Amap API error 10009: USERKEY_PLAT_NOMATCH" 直接抛到脸上。
+   */
+  function amapBrokenClients(): ReturnType<typeof makeContext>['tools'] {
+    const { ctx, tools } = makeContext()
+    const clients: MapClients = {
+      amap: {
+        route: async () => { throw new Error('高德 key 类型不匹配（10009: USERKEY_PLAT_NOMATCH）。') },
+        reverseGeocode: async () => { throw new Error('高德 key 类型不匹配。') },
+      } as never,
+      osrm: {
+        route: async () => ({ provider: 'osrm', distanceM: 5000, durationS: 300, polyline: '', points: [], steps: [{ instruction: 'OSRM step', distanceM: 5000, durationS: 300 }] }),
+      } as never,
+      resolve: noopResolve,
+      resolveCity: async () => '',
+    }
+    registerRouteTools(ctx, clients, [])
+    return tools
+  }
+
+  it('driving 仍然降级到 OSRM，而不是把高德错误直接抛给用户', async () => {
+    const tools = amapBrokenClients()
+    const def = tools.registered.get('map_driving_route')!
+    const result = await def.execute({ origin: '0,0', destination: '1,1' }, execCtx)
+
+    expect((result as { provider: string }).provider).toBe('osrm')
+    expect((result as { distanceM: number }).distanceM).toBe(5000)
+  })
+
+  it('降级后的文本要提示 key 有问题（否则用户以为一切正常）', async () => {
+    const tools = amapBrokenClients()
+    const def = tools.registered.get('map_driving_route')!
+    const args = { origin: '0,0', destination: '1,1' }
+    const result = await def.execute(args, execCtx)
+    const text = def.output.render!(args, result as never).map((b) => b.text).join('\n')
+
+    expect(text).toContain('OSRM')
+    expect(text).toMatch(/amapKey|高德/)
+  })
+
+  it('降级说明只摘一句话原因，不把整段 key 指引塞进去', async () => {
+    const { ctx, tools } = makeContext()
+    const longReason = '高德 key 类型不匹配（10009: USERKEY_PLAT_NOMATCH）。插件调用的是「Web 服务」API，'
+      + '必须在 https://console.amap.com/dev/key/app 创建一个「Web 服务」类型的 key（不是「Web 端」）。'
+    const clients: MapClients = {
+      amap: { route: async () => { throw new Error(longReason) } } as never,
+      osrm: {
+        route: async () => ({ provider: 'osrm', distanceM: 5000, durationS: 300, polyline: '', points: [], steps: [] }),
+      } as never,
+      resolve: noopResolve,
+      resolveCity: async () => '',
+    }
+    registerRouteTools(ctx, clients, [])
+    const def = tools.registered.get('map_driving_route')!
+    const args = { origin: '0,0', destination: '1,1' }
+    const result = (await def.execute(args, execCtx)) as { notice?: string }
+
+    expect(result.notice).toContain('10009')
+    // 完整指引有 100+ 字；降级提示里只该留一句。
+    expect(result.notice!.length).toBeLessThan(100)
+    expect(result.notice).not.toContain('console.amap.com')
+  })
+
+  it('transit 没有免费兜底，但错误要带上"改用驾车"的可操作引导', async () => {
+    const tools = amapBrokenClients()
+    const def = tools.registered.get('map_transit_route')!
+    await expect(def.execute({ origin: '0,0', destination: '1,1' }, execCtx)).rejects.toThrow(/10009|key 类型|amapKey/)
+  })
+
+  it('用户主动取消不会被降级吞掉（取消要原样抛出）', async () => {
+    const { ctx, tools } = makeContext()
+    const controller = new AbortController()
+    let osrmCalled = false
+    const clients: MapClients = {
+      amap: {
+        route: async () => {
+          controller.abort(new Error('user cancelled'))
+          throw new Error('user cancelled')
+        },
+      } as never,
+      osrm: {
+        route: async () => {
+          osrmCalled = true
+          return { provider: 'osrm', distanceM: 1, durationS: 1, polyline: '', points: [], steps: [] }
+        },
+      } as never,
+      resolve: noopResolve,
+      resolveCity: async () => '',
+    }
+    registerRouteTools(ctx, clients, [])
+    const def = tools.registered.get('map_driving_route')!
+
+    await expect(
+      def.execute({ origin: '0,0', destination: '1,1' }, { signal: controller.signal } as never),
+    ).rejects.toThrow(/user cancelled/)
+    // 关键：降级路径不该被走到（否则用户的取消会变成一次多余的网络请求）。
+    expect(osrmCalled).toBe(false)
   })
 })
