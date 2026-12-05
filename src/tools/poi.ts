@@ -80,15 +80,17 @@ export function registerPoiTool(ctx: Context, clients: PoiClients, disposers: Ar
         } else {
           results = await clients.amap.poiSearch(args.keywords, { region: args.region, cityLimit: !!args.region }, exec.signal)
         }
+        // 只写有值的键：给可选字段赋 `undefined` 会让整次输出以
+        // "value is not lossless JSON" 失败（宿主在 schema 校验前先做无损快照）。
         return {
           count: results.length,
           results: results.map((r) => ({
             name: r.name,
             location: r.location,
-            type: r.type,
-            address: r.address,
-            tel: r.tel,
-            distanceM: r.distanceM,
+            ...(r.type !== undefined ? { type: r.type } : {}),
+            ...(r.address !== undefined ? { address: r.address } : {}),
+            ...(r.tel !== undefined ? { tel: r.tel } : {}),
+            ...(typeof r.distanceM === 'number' ? { distanceM: r.distanceM } : {}),
           })),
         }
       },

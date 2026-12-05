@@ -2,7 +2,38 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.7.4] - 2026-12-05
+
+### Fixed
+
+- **`map_poi_search` 必然失败（issue #20）。** 高德 v5 对"没有值"的字段返回的是**空数组
+  `[]`，不是空字符串 `""`**，而工具输出 schema 把这些字段声明为 `string`；`poiAround` 还会
+  在**没有距离**时写入 `distanceM: undefined`。宿主的 `snapshotJsonValue` 在 schema 校验**之前**
+  运行，任何一个 `undefined` 属性都会让整次调用以 `value is not lossless JSON` 失败——所以
+  只要高德返回的记录里有任意一条缺字段，整批结果就全废。现在 POI 记录统一走 `toPoi()` 归一化：
+  空数组字段**整键省略**、`location` 非法（含缺字段）的记录被跳过（不再产出 `NaN` 坐标）。
+  同一个成因在 `map_geocode` / `map_reverse_geocode` 上也存在（免费源缺 `city`/`district`
+  时就是 `undefined`），一并修掉：可选字段只在有值时出现。
+  真实高德 API 复验：issue 里的两个复现步骤分别返回 10 条与 4 条，首条坐标与报告一致。
+- **高德 key 类型不匹配时没有任何提示（issue #21）。** 实测高德返回的 `info` 是
+  `USERKEY_PLAT_NOMATCH`（`USERKEY` 连写），而旧代码匹配的是 `USER_KEY_PLAT_NOMATCH`，正则
+  永远不命中，用户只看到裸的 `Amap API error 10009: USERKEY_PLAT_NOMATCH`。现在按 `infocode
+  === '10009'` 或宽松正则识别，并直接说明"要申请「Web 服务」类型的 key，不是「Web 端(JS
+  API)」"。报告人的原话是"插件里面没有明确提示"，这正是那条漏判的代价。
+- **`scripts/integration.mjs` 在配过 key 的机器上必然失败。** 它断言的是零 key 路径
+  （`provider === 'osrm'`），但 `buildClients` 的优先级是"配置文件 → schema 默认值"，任何
+  开发者本机有 `~/.dsh-map-tools/config.json` 时都会盖掉脚本传的 `provider: 'osm'`，于是实际
+  走了高德、断言必然失败（在未修改的基线上一并复现，确认与业务代码无关）。现在用脚本文档化的
+  `DSH_MAP_TOOLS_CONFIG` 指向不存在的路径来隔离本机状态。
+
+### Changed
+
+- **高德不可用时非公交路线一律降级 OSRM，并说明原因。** 旧代码只在高德返回配额错误
+  （`AmapQuotaError`）时降级，key 配错这类错误会直接抛到用户脸上——连本来有免费兜底的驾车
+  /步行/骑行都全废（issue #21 报告人明确观察到"没有 OSRM fallback"）。现在任何高德失败都
+  降级（用户主动取消除外），并在结果里多一个 `notice` 字段把简短原因写进可见文本，否则用户
+  会以为一切正常、永远不知道 key 是错的。公交仍不降级（没有免费数据源），但错误信息会带上
+  原因和"改用驾车/步行/骑行"这条出路。途经点在降级时会被明说"免费源不支持"，而不是静默丢弃。
 
 ### Removed
 
@@ -14,7 +45,7 @@ All notable changes to this project are documented in this file.
   接口、`index.ts` 的构造处、README 两张表（中英）里一并移除，并加入 `DEPRECATED_KEYS`，
   下次保存配置时自动从用户文件里清掉。**0.x 阶段的破坏性变更**，故记在此处。
 
-### Fixed
+### Fixed（此前 Unreleased 中的既有条目）
 
 - **Windows 上密钥文件的权限从来没被收紧过。** README 与 SECURITY.md 一直把
   `~/.dsh-map-tools/config.json` 的 **0600** 当作安全承诺写着，但 `writeFileSync` 的

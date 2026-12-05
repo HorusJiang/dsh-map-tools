@@ -135,6 +135,13 @@ describe('AmapClient.route (driving)', () => {
     mockFetchOnce({ status: '0', info: 'INVALID_USER_KEY', infocode: '10001' })
     await expect(client.route([0, 0], [1, 1], 'driving', {}, noopSignal)).rejects.toThrow(/amapKey|console\.amap\.com/)
   })
+
+  it('key 类型不匹配（10009 / USERKEY_PLAT_NOMATCH）要指名"要 Web 服务 key"', async () => {
+    // 实测的高德原文（issue #21）是 USERKEY_PLAT_NOMATCH——比曾以为的
+    // USER_KEY_PLAT_NOMATCH 少一个下划线，旧正则因此漏判，用户只看到裸错误码。
+    mockFetchOnce({ status: '0', info: 'USERKEY_PLAT_NOMATCH', infocode: '10009' })
+    await expect(client.route([0, 0], [1, 1], 'driving', {}, noopSignal)).rejects.toThrow(/Web 服务/)
+  })
 })
 
 describe('AmapClient.route (transit geometry)', () => {
@@ -393,6 +400,139 @@ describe('AmapClient.poiAround', () => {
     expect(String(fetchFn.mock.calls[0][0])).toContain('/v5/place/around')
     expect(String(fetchFn.mock.calls[0][0])).toContain('radius=500')
     expect(results[0].distanceM).toBe(150)
+  })
+})
+
+describe('POI 空值归一化（高德 v5 用 [] 表示"没有值"）', () => {
+  // 这两个用例共用了 `client` 的 POI 缓存（模块级单例、按参数做键），
+  // 所以每个用例都用独立实例，免得后一个拿到前一个的缓存结果。
+  const fresh = () => new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+
+  // 实测（issue #20）：v5 对无值字段返回 `[]` 而不是 `""`，工具输出 schema 声明
+  // 它们是 string，于是整次调用以 "value is not lossless JSON" 失败。
+  it('poiSearch 把 [] 归一掉：空的可选字段直接省略，而不是把数组透传出去', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [
+        { name: '鲁菜馆', location: '121.510731,31.239169', type: [], address: [], tel: [] },
+      ],
+    })
+
+    const results = await fresh().poiSearch('鲁菜', { region: '上海' }, noopSignal)
+
+    expect(results).toHaveLength(1)
+    expect(results[0].name).toBe('鲁菜馆')
+    for (const key of ['type', 'address', 'tel']) {
+      expect(Object.hasOwn(results[0], key), `空字段 ${key} 应省略而不是给 []`).toBe(false)
+    }
+  })
+
+  it('有值的字段照常保留（证明上一条不是把所有字段都丢了）', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [
+        { name: '中石化加油站', location: '116.47,39.91', type: '汽车服务', address: '建国路1号', tel: '010-1234' },
+      ],
+    })
+
+    const results = await fresh().poiSearch('加油站', {}, noopSignal)
+
+    expect(results[0]).toMatchObject({
+      name: '中石化加油站',
+      type: '汽车服务',
+      address: '建国路1号',
+      tel: '010-1234',
+    })
+  })
+
+  it('poiAround 在没有距离时省略 distanceM（undefined 无法无损序列化）', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [
+        { name: '便利店', location: '116.47,39.91', type: '购物', distance: [] },
+      ],
+    })
+
+    const results = await fresh().poiAround([116.47, 39.91], '便利店', { radiusM: 500 }, noopSignal)
+
+    expect(results).toHaveLength(1)
+    // 键必须**不存在**，而不是存在且为 undefined——后者会让整次输出失败。
+    expect(Object.hasOwn(results[0], 'distanceM')).toBe(false)
+  })
+
+  it('跳过坐标非法的 POI，而不是产出 NaN 坐标', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [
+        { name: '没有坐标的店', location: [], type: '餐饮', address: '某路1号', tel: [] },
+        { name: '正常店', location: '121.51,31.23', type: '餐饮', address: [], tel: [] },
+      ],
+    })
+
+    const results = await fresh().poiSearch('餐厅', {}, noopSignal)
+
+    expect(results).toHaveLength(1)
+    expect(results.map((r) => r.name)).toEqual(['正常店'])
+    expect(results[0].location).toEqual([121.51, 31.23])
+  })
+
+  it('location 不是字符串（缺字段）时同样跳过，而不是崩在 split 上', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [{ name: '缺坐标', type: '餐饮' }],
+    })
+
+    await expect(fresh().poiSearch('餐厅', {}, noopSignal)).resolves.toEqual([])
+  })
+
+  it('name 为空数组时给空字符串，而不是透传数组', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      pois: [{ name: [], location: '121.51,31.23', type: '餐饮', address: [], tel: [] }],
+    })
+
+    const results = await fresh().poiSearch('餐厅', {}, noopSignal)
+
+    expect(results[0].name).toBe('')
+  })
+})
+describe('地理编码的可选字段不产生 undefined', () => {
+  // 与 POI 同一类问题：GeocodeResult 的可选字段缺失时值是 undefined，
+  // 工具把它原样返回就触发 "value is not lossless JSON"。
+  it('geocode 在 district 缺失时省略该键而不是留 undefined', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      geocodes: [{ formatted_address: '某地', location: '116.4,39.9' }],
+    })
+
+    const result = await client.geocode('某地', noopSignal)
+
+    expect(Object.hasOwn(result, 'district')).toBe(false)
+    expect(Object.hasOwn(result, 'adcode')).toBe(false)
+  })
+
+  it('reverseGeocode 在 addressComponent 缺失时同样省略可选键', async () => {
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      regeocode: { formatted_address: '某坐标附近' },
+    })
+
+    const result = await client.reverseGeocode([116.4, 39.9], noopSignal)
+
+    // city 例外：它是 normalizeCity 的产物，缺失时是合法空字符串（调用方靠
+    // `city ?? ''` 兜底），不会破坏无损序列化。
+    expect(result.city).toBe('')
+    for (const key of ['district', 'province', 'township', 'adcode']) {
+      expect(Object.hasOwn(result, key), `可选字段 ${key} 不应以 undefined 存在`).toBe(false)
+    }
   })
 })
 

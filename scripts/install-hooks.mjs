@@ -21,10 +21,19 @@ if (!existsSync(gitDir)) {
 }
 
 const hookPath = join(gitDir, 'hooks', 'pre-commit')
+// 钩子**必须**用相对路径，不能用 `join(root, …)` 的绝对路径。
+//
+// git 在执行钩子前会把工作目录切到仓库根，所以 `scripts/check-secrets.mjs`
+// 总是可解析的。而绝对路径会把仓库所在目录写进钩子文件——仓库放在含中文的路径
+// 下时（本项目就在 `…/代码与插件/…`），`sh` 在 Windows 上按系统 locale 解释这行，
+// UTF-8 写出的中文路径变成乱码，commit 直接以 `MODULE_NOT_FOUND` 失败，
+// 而且报错与"密钥检查"毫无关系，很容易被误判成守卫本身坏了。
 const hook = `#!/bin/sh
 # Installed by dsh-map-tools scripts/install-hooks.mjs — secret-leak guard.
 # Runs scripts/check-secrets.mjs on staged files; refuses the commit on a hit.
-node "${join(root, 'scripts', 'check-secrets.mjs').replace(/\\/g, '/')}"
+# Path is relative on purpose: git runs hooks from the repo root, and an absolute
+# path breaks when the checkout lives under a non-ASCII directory on Windows.
+node "scripts/check-secrets.mjs"
 `
 
 try {
