@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed（依赖，未单独发版）
+
+以下升级在 v0.7.4 发布**之后**合入 master，尚未随任何版本发布给用户。它们都是
+patch / minor 级别的依赖推进，没有安全修复、没有用户可感知的行为变化，因此**刻意不
+单独发版**，等下一次有面向用户的改动时一并带上。
+
+- **`@deepseek-ai/schemastery` 3.18.5 → 3.19.0**（minor，#37）。核心变化是传递依赖
+  `@deepseek-ai/cosmokit` 从 1.8.6 升到 1.9.0。有两点值得记下，避免下次升级重踩：
+  一是 3.19.0 把 cosmokit 定为 `~1.9.0`，**旧版本不会被自动带上来**，升级后如果只
+  跑单测是发现不了的（`smoke` / `check-runtime` 会报 `Cannot find package
+  '@deepseek-ai/cosmokit'`，因为它们真的会加载构建产物）；二是它属于 `dependencies`，
+  会进发布产物，用户装到的 0.7.4 里仍是 3.18.5。
+- **`@deepseek-ai/cordis` 的范围从 `^4.0.2` 收紧到 `~4.0.5`**（#37）。这是**修隐患**，
+  不是升级：`^4.0.2` 会在下一次 `pnpm install` 时解析到 4.1.0，而 4.1.0 移除了
+  `Context` 上的服务类型声明，本插件依赖 `dsh-tools` / `dsh-settings` 对 `Context` 的
+  模块增强（`ctx.tools`、`ctx.settings`）。实测在 4.1.0 下 `tsc` 直接报 9 处
+  `TS2339: Property 'tools' does not exist on type 'Context'`——**不改任何代码就编译
+  失败**。锁成 `~4.0.5` 把上界压在 4.0.x；等上游两个包适配 4.1 后再放开。
+  注意 `peerDependencies` 里的 cordis 仍是 `^4.0.2`（那是给使用者声明的兼容范围，
+  与本仓构建期约束是两件事，不要一起改）。
+- **`vite` 8.3.4 → 8.4.1、`@types/node` 26.6.5 → 26.6.11**（#36）、
+  **`vitest` 5.0.4 → 5.1.2**（#28）、**`actions/setup-node` 7.1.0 → 7.2.0**（#35）。
+  纯工具链推进，不影响发布产物。
+
+### Fixed（脚本，未单独发版）
+
+- **`scripts/integration.mjs` 在配过 key 的机器上必然失败**（#33）。它断言的是零 key
+  路径（`provider === 'osrm'`），但 `buildClients` 的优先级是"配置文件 → schema 默认
+  值"，任何开发者本机存在 `~/.dsh-map-tools/config.json` 时都会盖掉脚本传入的
+  `provider: 'osm'`，于是实际走了高德、断言必然失败。现在用脚本文档化的
+  `DSH_MAP_TOOLS_CONFIG` 指向一个不存在的路径来隔离本机状态（`readConfig` 对 ENOENT
+  返回 `{}`）。
+- **`scripts/install-hooks.mjs` 生成的 pre-commit 钩子在含中文的仓库路径下必然失败**
+  （#33）。它把仓库**绝对路径**写进钩子文件，而仓库位于 `…/代码与插件/…` 时，`sh` 在
+  Windows 上按系统 locale 解释那行 UTF-8 路径，中文变乱码，`git commit` 直接以
+  `MODULE_NOT_FOUND` 失败——报错与"密钥检查"毫无关系，极易被误判成守卫本身坏了。
+  改为相对路径（git 执行钩子前会把工作目录切到仓库根）。
+
 ## [0.7.4] - 2026-12-05
 
 ### Fixed
