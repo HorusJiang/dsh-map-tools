@@ -76,6 +76,29 @@ node scripts/check-runtime.mjs   # 构建产物能在声明的最低 Node 上加
 - **调试/验证脚本绝不硬编码 key**：需要真实 key 的脚本一律从 `process.env.AMAP_API_KEY` 读取（对齐 `scripts/amap-e2e.mjs` 范本）；临时诊断脚本用完即删，禁止把 key 写进任何脚本文件。
 - 新增/修改 client.js 后：`node --check` 语法 + `node scripts/config-e2e.mjs` 配置回环。
 
+### 只用 pnpm，永远不要 `npm install`
+
+本仓库由 pnpm 管理（有 `pnpm-lock.yaml`，没有 `package-lock.json`）。执行一次
+`npm install` 会留下 `node_modules/.package-lock.json` 和 npm 布局的目录树，与 pnpm
+的 symlink 布局混在一起——此后 `pnpm install` 会**卡死在文件写入阶段**（`--lockfile-only`
+只要 1 秒，完整安装却几分钟不结束），因为 pnpm 无法在混合布局上收敛。清理办法是把
+`node_modules` 整个删掉重装，代价很大。装包用 `pnpm add -D <pkg>`。
+
+`--frozen-lockfile` 只给 CI 用（它拒绝改动锁文件）；本地改完 `package.json` 后直接
+`pnpm install`，否则会报锁文件不同步。
+
+### 升级 `@deepseek-ai/*` 依赖前先跑 build
+
+`@deepseek-ai/cordis` 的 **minor 升级可能移除 `Context` 上的服务类型声明**，而本插件
+依赖 `dsh-tools` / `dsh-settings` 对 `Context` 的模块增强（`ctx.tools`、`ctx.settings`）。
+实测 cordis 4.0.5 → 4.1.0 会让 `tsc` 直接报 9 处 `Property 'tools' does not exist on
+type 'Context'`，即**不装任何代码就编译失败**。因此 cordis 在 devDependencies 里钉的是
+`~4.0.5`（只允许 4.0.x patch），别改回 `^`。放开上界的前提是上游两个包已适配。
+
+同理，`@deepseek-ai/*` 的 `dist-tags` 里 `latest` 未必是最新——`dsh-tools` /
+`dsh-settings` 的 `latest` 是旧的 `0.0.1-rc.1`，实际用的是 `0.1.2-rc.1`。查版本用
+`npm view <pkg> versions` 或 `dist-tags`，不要只看 `latest`。
+
 ## 测试政策
 
 - 任何面向模型的工具变更必须补充/更新对应单元测试。
