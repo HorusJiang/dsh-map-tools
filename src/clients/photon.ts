@@ -1,3 +1,4 @@
+import { request } from './network.js'
 /**
  * Photon (photon.komoot.io) geocoding client — free, keyless, reachable on CN
  * networks (unlike nominatim.openstreetmap.org). Backed by OpenStreetMap data.
@@ -36,17 +37,14 @@ export class PhotonClient {
   private async get(path: string, params: Record<string, string>, signal: AbortSignal): Promise<unknown> {
     const url = new URL(`${this.opts.baseUrl ?? PUBLIC_PHOTON}${path}`)
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
-    let res: Response
+    let body: unknown
     try {
-      res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
+      body = await request(url, signal, this.opts.timeoutMs, res => res.json())
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(
-        `无法访问 Photon 免费地理编码服务（${reason}）。部分网络环境下该服务不可达，建议在插件配置中设置高德 amapKey（https://console.amap.com/dev/key/app）以获得稳定的地理编码。`,
-      )
+      signal.throwIfAborted()
+      throw new Error('无法访问 Photon（' + (err instanceof Error ? err.message : '网络异常') + '）。请检查网络或配置高德 amapKey。')
     }
-    if (!res.ok) throw new Error(`Photon HTTP ${res.status}: ${res.statusText}`)
-    return res.json()
+    return body
   }
 
   /** Forward geocode. */

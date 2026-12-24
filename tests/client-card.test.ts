@@ -92,7 +92,10 @@ interface RouteInternals {
     total: number
     produced: number
     displaced: boolean
+    duplicates: number
   } | null
+  routeSignature: (meta: unknown) => string
+  dedupeRoutes: (routes: unknown[]) => { kept: unknown[]; duplicates: number }
   routeTurnDefinition: () => {
     kind: string
     match: (event: unknown) => { id: string; role: string } | null
@@ -116,6 +119,8 @@ interface RouteInternals {
   RouteCard: (props: unknown) => unknown
   formatDistance: (meters: number) => string
   formatDuration: (seconds: number) => string
+  embedUrl: (mode: string, stops: number[][]) => string
+  mainlandPreview: (point: number[]) => number[]
   amapUri: (mode: string, line: Array<[number, number]>, from: string, to: string) => string | null
   routeCardModel: (block: unknown, toolName: string) => Record<string, unknown>
   registerRouteCards: (scope: unknown) => void
@@ -727,6 +732,60 @@ describe('回合尾部（最终结果处）的路线卡片', () => {
     expect(route.turnRouteCardModel({ matched: { routes: [{ toolName: 'map_geocode' }], produced: 0 } })).toBeNull()
   })
 
+  it('同一路线被调用两次时只画一条（用户报告"第一条和第二条是一样的"）', () => {
+    // 实测那次"宕昌→扎尕那"：模型先算一次，再带 alternatives:true 把同样的
+    // 起终点又算了一次，两次的几何逐字节相同。卡片并排画了两张一样的地图，
+    // 还白占一个名额。
+    const same = { toolName: 'map_driving_route', argsRaw: JSON.stringify({ origin: '宕昌县', destination: '扎尕那' }), meta: routeMeta }
+    const model = route.turnRouteCardModel({
+      matched: { routes: [{ ...same, seq: 10 }, { ...same, seq: 20 }], produced: 0 },
+    })!
+    expect(model.models).toHaveLength(1)
+    // total 是去重后的条数：说"本轮共 1 条"而不是"2 条"。
+    expect(model.total).toBe(1)
+    expect(model.duplicates).toBe(1)
+  })
+
+  it('备选路线（几何不同）不会被合并成一条', () => {
+    const first = { toolName: 'map_driving_route', meta: routeMeta, seq: 10 }
+    const other = {
+      toolName: 'map_driving_route',
+      // 只改一个中间点就是另一条路（不同的走法），必须各自保留。
+      meta: { ...routeMeta, line: [[116.378, 39.865], [116.55, 39.9], [116.6, 40.07]] },
+      seq: 20,
+    }
+    const model = route.turnRouteCardModel({ matched: { routes: [first, other], produced: 0 } })!
+    expect(model.models).toHaveLength(2)
+    expect(model.total).toBe(2)
+    expect(model.duplicates).toBe(0)
+  })
+
+  it('没有几何时按"起终点 + 距离 + 耗时"判重（老日志同样能合并）', () => {
+    const noLine = { v: 1, kind: 'route', provider: 'amap', distanceM: 1000, durationS: 60, stepCount: 2, alternatives: 0 }
+    const entry = { toolName: 'map_driving_route', meta: noLine, seq: 10 }
+    expect(route.routeSignature(route.routeMeta(noLine)!)).toBe(route.routeSignature(route.routeMeta(noLine)!))
+    const model = route.turnRouteCardModel({ matched: { routes: [entry, { ...entry, seq: 20 }], produced: 0 } })!
+    expect(model.models).toHaveLength(1)
+    // 距离不同 ⇒ 不是同一条路。
+    const farther = { ...entry, seq: 30, meta: { ...noLine, distanceM: 2000 } }
+    const model2 = route.turnRouteCardModel({ matched: { routes: [entry, farther], produced: 0 } })!
+    expect(model2.models).toHaveLength(2)
+  })
+
+  it('渲染条数超过上限时会注明总数与重复次数（不静默截断）', () => {
+    const routes = Array.from({ length: route.MAX_TURN_ROUTES + 2 }, (_unused, i) => ({
+      toolName: 'map_driving_route',
+      meta: { ...routeMeta, distanceM: 1000 + i, line: [[116.378 + i * 0.01, 39.865], [116.6, 40.07]] },
+      seq: 10 + i,
+    }))
+    // 再加一条与第 0 条完全相同的重复调用。
+    const withDup = [...routes, { ...routes[0]!, seq: 999 }]
+    const model = route.turnRouteCardModel({ matched: { routes: withDup, produced: 0 } })!
+    expect(model.models).toHaveLength(route.MAX_TURN_ROUTES)
+    expect(model.total).toBe(route.MAX_TURN_ROUTES + 2)
+    expect(model.duplicates).toBe(1)
+  })
+
   it('slotKind 读不到声明（无 spec / spec 抛错）时返回 undefined，交给注册兜底', () => {
     expect(route.slotKind(undefined, route.TURN_TAIL_SLOT)).toBeUndefined()
     expect(route.slotKind({ slots: {} }, route.TURN_TAIL_SLOT)).toBeUndefined()
@@ -966,6 +1025,7 @@ describe('bundle 配置卡片（plugins.bundle.config）', () => {
       expect(text).toContain('数据源')
       expect(text).toContain('高德 key（Web 服务）')
       expect(text).toContain('超时（毫秒）')
+      expect(text).toContain('测试高德 Key')
       expect(text).toContain('打开配置文件')
       expect(text).toContain('C:/x/config.json')
       // 申请链接必须在页面上，而且用链接色（回归：曾经用 --dsw-alias-brand-primary
@@ -1096,10 +1156,25 @@ describe('卡片的署名行（给截图传播的落款）', () => {
     line: [[116.378, 39.865], [116.5, 39.99], [116.6, 40.07]],
   }
 
+  /**
+   * 第 n 条**各不相同**的路线。
+   *
+   * 这些用例原本让所有条目共用同一份 `routeMeta`——那是"同一条路线被调用了
+   * 两次"的夹具（现实中模型真会这么干），而卡片现在会把这种重复合并掉。
+   * 要验证"多条路线怎么排布"，夹具就必须给每条路线各自的距离与几何。
+   *
+   * @param seq - 调用序号（决定先后顺序）。
+   * @returns 一条路线条目。
+   */
   const matchedEntry = (seq: number): unknown => ({
     toolName: 'map_driving_route',
     argsRaw: JSON.stringify({ origin: '北京南站', destination: '首都机场' }),
-    meta: routeMeta,
+    meta: {
+      ...routeMeta,
+      distanceM: routeMeta.distanceM + seq * 1000,
+      // 几何首点也随 seq 挪开，确保指纹不同。
+      line: [[116.378 + seq * 0.01, 39.865], [116.5, 39.99], [116.6, 40.07]],
+    },
     seq,
   })
 
@@ -1158,8 +1233,10 @@ describe('卡片的署名行（给截图传播的落款）', () => {
     expect(repos).toBe(1)
   })
 
-  it('超过 3 条路线时：署名接在画出来的最后一条上，「本轮共 N 条」排在它之后', () => {
-    const routes = [10, 20, 30, 40].map((seq) => matchedEntry(seq))
+  it('超过上限时：署名接在画出来的最后一条上，「本轮共 N 条」排在它之后', () => {
+    // 上限本身可以随实测调整，所以这里按 MAX_TURN_ROUTES 造数据，不写死条数。
+    const seqs = Array.from({ length: route.MAX_TURN_ROUTES + 1 }, (_unused, i) => 10 + i * 10)
+    const routes = seqs.map((seq) => matchedEntry(seq))
     const card = route.TurnRouteCard({ matched: { routes, produced: 0 } }) as El
     const rows = topLevel(card)
     const last = route.MAX_TURN_ROUTES - 1
@@ -1243,4 +1320,27 @@ describe('卡片的署名行（给截图传播的落款）', () => {
     // 光秃秃的 `var(--dsw-alias-border,` / `var(--dsw-alias-border)` 就是那个假名字。
     expect(source).not.toMatch(/var\(--dsw-alias-border[,)]/)
   })
+})
+
+it('embeds ordered car stops with no Key, never supplies car vias for walking', () => {
+  const stops = [[116,39],[116.1,39],[116.2,39],[116.3,39]]
+  const embed = new URL(route.embedUrl('car',stops))
+  expect(embed.origin + embed.pathname).toBe('https://www.amap.com/ssr/embed/dir')
+  expect(embed.searchParams.get('via')).toBe('116.1,39,;116.2,39,')
+  expect(embed.searchParams.has('key')).toBe(false)
+  expect(new URL(route.embedUrl('walk',stops)).searchParams.has('via')).toBe(false)
+  expect(route.mainlandPreview([116.3913,39.9075])).toEqual([116.397541,39.908901])
+  expect(route.mainlandPreview([13.39,52.5])).toEqual([13.39,52.5])
+})
+
+it('keeps modes with identical geometry, delays sending stops until expansion', () => {
+  const stops = [[116,39],[116.1,39]]
+  const routes = ['walking','bicycling'].map(mode => ({toolName:'map_'+mode+'_route',
+    meta:{v:1,kind:'route',provider:'osrm',distanceM:900,durationS:360,line:stops,stops}}))
+  const html = JSON.stringify(route.TurnRouteCard({matched:{routes}}))
+  expect(html).toContain('骑行')
+  expect(html).toContain('步行')
+  expect(html).toContain('aria-pressed')
+  expect(html).not.toContain('"iframe"')
+  expect(html).not.toContain('/staticmap?')
 })

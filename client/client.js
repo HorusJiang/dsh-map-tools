@@ -361,6 +361,17 @@ window.__ModuleLoader__.load({
         react.useEffect(function () { void load() }, [load])
 
         /** Write the staged patch, then re-seed from what the host accepted. */
+        var testKey = function () {
+          merge({ testing: true, diagnosis: '' })
+          return fetch(CONFIG_URL, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'testKey', amapKey: state.draft.amapKey.trim() }),
+          }).then(function (res) { return res.json() }).then(function (data) {
+            merge({ testing: false, diagnosis: data.error || data.checks.join(' · '), passed: data.ok === true })
+          }).catch(function () {
+            merge({ testing: false, passed: false, diagnosis: '无法连接本机插件，请检查宿主状态。' })
+          })
+        }
         var save = function () {
           if (state.config === null || !draftValid(state.draft)) return
           var body = configPatch(state.draft, state.config)
@@ -428,7 +439,7 @@ window.__ModuleLoader__.load({
         var draft = state.draft
         var invalid = !draftValid(draft)
         // 无改动可存、有非法值不可存、正在存不可重复提交——按钮状态就是这三条。
-        var blocked = !isDirty(draft, config) || invalid || state.saving
+        var blocked = !isDirty(draft, config) || invalid || state.saving || state.testing
         var noteColor = state.tone === 'error' ? ERROR : state.tone === 'ok' ? OK : HINT
         var timeoutHint = invalid
           ? '超时要是 ' + TIMEOUT_MIN_MS + '–' + TIMEOUT_MAX_MS + ' 之间的整数毫秒值；不合法时保存会被阻止，不会替你改写'
@@ -445,11 +456,11 @@ window.__ModuleLoader__.load({
             h('select', {
               id: 'dsh-map-tools-provider',
               value: draft.provider,
-              disabled: state.saving,
+              disabled: state.saving || state.testing,
               onChange: function (event) { merge({ draft: Object.assign({}, draft, { provider: event.target.value }) }) },
               style: CONTROL,
             }, PROVIDERS.map(function (provider) { return h('option', { key: provider.id, value: provider.id }, provider.label) })),
-            h('p', { style: CAPTION_STYLE }, '高德提供公交/POI/中文地址（需 key）；免费 OSM 只兜底驾车/步行/骑行路线，中文地址解析不可靠。'),
+            h('p', { style: CAPTION_STYLE }, '免 Key 可用 WGS84 坐标查询驾车、步行、骑行，路线卡可展开高德交互地图。中文地址、公交和 POI 建议使用高德 Web 服务 Key。'),
           ),
           h('div', { style: FIELD },
             h('label', { style: LABEL, htmlFor: 'dsh-map-tools-key' }, '高德 key（Web 服务）'),
@@ -462,10 +473,13 @@ window.__ModuleLoader__.load({
               autoComplete: 'off',
               value: draft.amapKey,
               placeholder: config.hasAmapKey ? '已配置（留空即保持不变）' : '粘贴高德 Web 服务 key',
-              disabled: state.saving,
-              onChange: function (event) { merge({ draft: Object.assign({}, draft, { amapKey: event.target.value }) }) },
+              disabled: state.saving || state.testing,
+              onChange: function (event) { merge({ diagnosis: '', draft: Object.assign({}, draft, { amapKey: event.target.value }) }) },
               style: keyStyle,
             }),
+            button(state.testing ? '检测中…' : '测试高德 Key', testKey, { disabled: state.saving || state.testing }),
+            h('p', { style: CAPTION_STYLE }, '优先测试输入框中的 Key，留空测试已保存的 Key。使用固定示例，消耗少量配额，不会保存修改。'),
+            state.diagnosis ? h('div', { role: 'status', style: { fontSize: '13px', color: state.passed ? ACCENT : ERROR } }, state.diagnosis) : null,
             h('p', { style: CAPTION_STYLE }, 'key 只写进本机的 ' + (config.configPath || '~/.dsh-map-tools/config.json') + '，不回显、不进日志、不下发到页面。'),
           ),
           h('div', { style: FIELD },
@@ -474,7 +488,7 @@ window.__ModuleLoader__.load({
               id: 'dsh-map-tools-timeout',
               inputMode: 'numeric',
               value: draft.timeoutMs,
-              disabled: state.saving,
+              disabled: state.saving || state.testing,
               'aria-invalid': invalid ? 'true' : 'false',
               onChange: function (event) { merge({ draft: Object.assign({}, draft, { timeoutMs: event.target.value }) }) },
               style: invalid ? Object.assign({}, CONTROL, { borderColor: ERROR }) : CONTROL,
@@ -554,8 +568,13 @@ window.__ModuleLoader__.load({
      * 回合尾部最多逐条渲染几条路线。模型一轮里可能发多条路线调用（主路线 +
      * 用于核对/备选的探测），每条都要有自己的地图才不会"张冠李戴"；但也不能
      * 无限堆，超过这个数就只显示前几条并注明总数。
+     *
+     * 上限从 3 提到 4 是实测结果：那一次"宕昌→扎尕那"的回合里，模型为了核对
+     * 细节连算了 5 条（含同一条重复调用），而**真正要讲的那条**（宕昌→扎尕那
+     * 全程，237.7 公里）恰好排在第 1 位；把上限停在 3 会让"宕昌→迭部县城"
+     * 与"迭部→扎尕那"这两段核对路线挤掉用户真正问的那条全景。
      */
-    var MAX_TURN_ROUTES = 3
+    var MAX_TURN_ROUTES = 4
 
     /** 运行中的调用没有 `kind` 字段；已结算的结果节点有。 */
     function isRunning(block) {
@@ -636,6 +655,10 @@ window.__ModuleLoader__.load({
         }
       }
       return {
+        ...(Array.isArray(meta.stops) && meta.stops.length >= 2 && meta.stops.length <= 18 &&
+          meta.stops.every(function (p) { return Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90 })
+          ? { stops: meta.stops } : {}),
+        ...(typeof meta.notice === 'string' ? { notice: meta.notice } : {}),
         provider: meta.provider === 'osrm' ? 'OSRM' : '高德',
         distanceM: typeof meta.distanceM === 'number' && isFinite(meta.distanceM) ? meta.distanceM : 0,
         durationS: typeof meta.durationS === 'number' && isFinite(meta.durationS) ? meta.durationS : 0,
@@ -825,6 +848,33 @@ window.__ModuleLoader__.load({
       return 'https://uri.amap.com/navigation?' + params.join('&')
     }
 
+    // Approximation for the optional mainland preview only. Never change the
+    // provider's line, distance or ETA. Outside mainland, keep WGS84 untouched.
+    function mainlandPreview(point) {
+      var lng = point[0], lat = point[1]
+      if (lng < 72 || lng > 138 || lat < 0 || lat > 56) return point
+      var x = lng - 105, y = lat - 35, rad = Math.PI / 180
+      function wave(n, a, b, u, v) {
+        return (a * Math.sin(n * Math.PI / u) + b * Math.sin(n * Math.PI / v)) * 2 / 3
+      }
+      var common = wave(x, 20, 20, 1 / 6, 1 / 2)
+      var dy = -100 + 2*x + 3*y + 0.2*y*y + 0.1*x*y + 0.2*Math.sqrt(Math.abs(x))
+        + common + wave(y, 20, 40, 1, 3) + wave(y, 160, 320, 12, 30)
+      var dx = 300 + x + 2*y + 0.1*x*x + 0.1*x*y + 0.1*Math.sqrt(Math.abs(x))
+        + common + wave(x, 20, 40, 1, 3) + wave(x, 150, 300, 12, 30)
+      var e = 0.006693421622965943
+      var k = 1 - e * Math.pow(Math.sin(lat * rad), 2)
+      return [+(lng + dx * Math.sqrt(k) / (6378245 * Math.cos(lat * rad) * rad)).toFixed(6),
+        +(lat + dy * Math.pow(k, 1.5) / (6378245 * (1-e) * rad)).toFixed(6)]
+    }
+
+    function embedUrl(mode, stops) {
+      if (!stops || stops.length < 2) return null
+      var query = 'from=' + stops[0].join(',') + ',&to=' + stops[stops.length-1].join(',') + ','
+      if (mode === 'car' && stops.length > 2) query += '&via=' + stops.slice(1,-1).map(function (p) { return p.join(',') + ',' }).join(';')
+      return 'https://www.amap.com/ssr/embed/dir?' + query + '&type=' + mode + '&platform=pc'
+    }
+
     function routeCardModel(block, toolName) {
       var tool = ROUTE_TOOLS[toolName] || { mode: 'car', label: '路线' }
       var args = parseArgs(block)
@@ -958,6 +1008,15 @@ window.__ModuleLoader__.load({
       if (model.meta.stepCount > 0) stats += ' · 共 ' + model.meta.stepCount + ' 步'
       if (model.meta.alternatives > 0) stats += ' · 另有 ' + model.meta.alternatives + ' 条备选'
 
+      var free = model.meta.provider === 'OSRM'
+      var stops = model.meta.stops || (model.line ? [model.line[0], model.line[model.line.length-1]] : null)
+      var preview = free && stops ? stops.map(mainlandPreview) : stops
+      var approximate = free && stops && preview.some(function (p, i) { return p !== stops[i] })
+      var embed = embedUrl(model.mode, preview)
+      stats += free ? ' · WGS84 · 无实时路况' : ' · GCJ-02'
+      if (model.mode === 'bus') stats += ' · 换乘连线仅示意'
+      if (model.meta.notice) rows.push(h('div', { key: 'notice', role: 'status' }, model.meta.notice))
+      if (free) model.imageFailed = true
       if (withMap && model.line) {
         var projected = projectLine(model.line)
         if (projected) {
@@ -1038,7 +1097,20 @@ window.__ModuleLoader__.load({
 
       // 署名与「在高德打开 ↗」**同一行**：它接在深链后面，而不是另起一行压在卡片
       // 底部，所以两者共用一个 flex 行、按基线对齐（窄卡片上再换行）。
-      var uri = amapUri(model.mode, model.line, model.fromText, model.toText)
+      if (withMap && embed && model.toggleEmbed) {
+        rows.push(h('div', { key: 'preview' + embed, style: { marginTop: '8px' } },
+          h('button', { type: 'button', 'aria-expanded': model.showEmbed, onClick: model.toggleEmbed,
+            style: { border: 0, background: 'transparent', padding: '4px 0', cursor: 'pointer', color: ACCENT, fontSize: '12px' } },
+            model.showEmbed ? '▾ 收起高德地图' : '▸ 高德免 Key 地图 · 展开发送路线点并重新规划'),
+          model.showEmbed ? h('div', {},
+            h('p', { style: { fontSize: '12px', color: MUTED } }, '高德重新规划，可能与原路线不同。' +
+              (approximate ? '按中国大陆近似转换坐标，境外请以原图为准。' : '')),
+            h('iframe', { title: '高德重新规划路线', src: embed, referrerPolicy: 'no-referrer',
+              style: { width: '100%', height: '340px', border: 0 } }),
+            h('span', { style: { color: MUTED, fontSize: '12px', display: 'block' } }, '加载失败时可用下方链接打开高德。')) : ''))
+      }
+      if (free) rows.push(h('a', { key: 'osm', href: 'https://www.openstreetmap.org/fixthemap', target: '_blank', rel: 'noreferrer', style: { fontSize: '12px', color: MUTED } }, '© OpenStreetMap contributors · FOSSGIS · 反馈地图问题'))
+      var uri = preview && (preview.length > 2 || approximate) ? embed : amapUri(model.mode, preview, model.fromText, model.toText)
       var withCredit = !!(opts && opts.credit === true)
       if (uri || withCredit) {
         var linkRow = []
@@ -1051,7 +1123,7 @@ window.__ModuleLoader__.load({
             target: '_blank',
             rel: 'noreferrer',
             style: { color: ACCENT, textDecoration: 'none' },
-          }, '在高德打开 ↗'))
+          }, approximate ? '在高德打开 ↗（按中国大陆近似转换并重新规划）' : '在高德打开 ↗（重新规划）'))
         }
         // 没有几何（老日志 / 高德公交无折线）时深链是空的，署名照样在。
         if (withCredit) linkRow = linkRow.concat(creditNodes(h))
@@ -1208,6 +1280,61 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 一条路线的身份指纹，用来判断"这两条到底是不是同一条路"。
+     *
+     * 实测踩坑（用户报告"第一条路线和第二条路线是一样的"）：模型为比较方案把
+     * **同样的起终点连算两次**（第二次只是多了 `alternatives: true`），两次结果
+     * 逐字节相同，卡片就并排画了同一张地图两遍。指纹存在就是为了把这种重复
+     * 合并掉——但只合并**完全**相同的，擦了边的备选路线必须各自保留。
+     *
+     * 几何可用时以几何为准（首尾、点数、坐标全比），几何缺失时退回
+     * "起终点名 + 距离 + 耗时"——两种情况下都是"全都相同才算重复"。
+     *
+     * @param meta - 已窄化的卡片元数据。
+     * @returns 指纹字符串。
+     */
+    function routeSignature(meta) {
+      var line = meta && Array.isArray(meta.line) ? meta.line : []
+      if (line.length >= 2) {
+        var parts = []
+        for (var i = 0; i < line.length; i += 1) parts.push(line[i][0] + ',' + line[i][1])
+        return 'line:' + parts.join(';')
+      }
+      return 'sum:'
+        + (meta && meta.fromName ? meta.fromName : '') + '|'
+        + (meta && meta.toName ? meta.toName : '') + '|'
+        + (meta && typeof meta.distanceM === 'number' ? meta.distanceM : 0) + '|'
+        + (meta && typeof meta.durationS === 'number' ? meta.durationS : 0)
+    }
+
+    /**
+     * 一回合里的路线去重（保留**第一次**出现的那条，即最靠近时间顺序的那次调用）。
+     *
+     * 顺带丢掉 `meta` 不可用的条目：它们本来就不会出卡片，留在列表里只会让
+     * 卡片上的"共 N 条"数出几条根本画不出来的路线。
+     *
+     * @param routes - 本轮的路线调用（按 seq 升序）。
+     * @returns `kept` 是去重后**可渲染**的条目，`duplicates` 是被合并掉的条数。
+     */
+    function dedupeRoutes(routes) {
+      var kept = []
+      var seen = {}
+      var duplicates = 0
+      for (var i = 0; i < routes.length; i += 1) {
+        var meta = routeMeta(routes[i] && routes[i].meta)
+        if (!meta) continue
+        var key = JSON.stringify(meta.stops || []) + routes[i].toolName + ':' + meta.provider + ':' + routeSignature(meta)
+        if (Object.prototype.hasOwnProperty.call(seen, key)) {
+          duplicates += 1
+          continue
+        }
+        seen[key] = true
+        kept.push(routes[i])
+      }
+      return { kept: kept, duplicates: duplicates }
+    }
+
+    /**
      * 本轮"产出的文件"数量（ui-deliverables 的 Turn 数据，与本插件无关的那个 key）。
      *
      * 回合尾部是**单选**席位：我们用了更低的 `priority`（先试），所以只要本轮有
@@ -1272,8 +1399,16 @@ window.__ModuleLoader__.load({
       var chainMatched = owner.matched && Array.isArray(owner.matched.routes) ? owner.matched : null
       var selected = chainMatched || selectTurnRoutes(owner)
       if (!selected) return null
-      var routes = Array.isArray(selected.routes) ? selected.routes : []
-      if (routes.length === 0) return null
+      var all = Array.isArray(selected.routes) ? selected.routes : []
+      if (all.length === 0) return null
+      // 先合并逐字节相同的重复调用，再按上限取前几条。
+      //
+      // 为什么必须先去重（用户报告"第一条路线和第二条路线是一样的"）：模型为
+      // 比较方案会把同样起终点连算两次（第二趟只多了 `alternatives: true`），
+      // 两次的几何完全相同，卡片于是并排画了两张一模一样的地图，还白占一个
+      // 名额——把真正有用的一条挤出了上限。
+      var deduped = dedupeRoutes(all)
+      var routes = deduped.kept
       // 一轮里可能有多条路线（主路线 + 模型用于核对/备选的探测），**逐条渲染**，
       // 每条都有自己的地图。之前只画最后一条，导致"正文讲 A→B、地图画 C→B"。
       var models = []
@@ -1284,7 +1419,10 @@ window.__ModuleLoader__.load({
       if (models.length === 0) return null
       return {
         models: models,
+        // total 是**去重后**的条数：卡片上写"本轮共 N 条"，N 必须是用户真正
+        // 不同的路线数，不能把重复调用也算进去。
         total: routes.length,
+        duplicates: deduped.duplicates,
         produced: typeof selected.produced === 'number' ? selected.produced : 0,
         displaced: chainMatched !== null,
       }
@@ -1335,11 +1473,24 @@ window.__ModuleLoader__.load({
       var card = turnRouteCardModel(props)
       if (!card) return null
       var models = card.models
-      // 局部状态（折叠/图片失败）挂在第一条上：其余条目的地图仍按各自 URL 加载，
-      // 加载失败时各自退回自绘示意图由 RouteBody 内部处理。
-      applyCardState(models[0], state)
       var children = []
+      var compare = models.length > 1 && models[0].meta.stops && models.every(function (m) {
+        return m.meta.provider === models[0].meta.provider && JSON.stringify(m.meta.stops) === JSON.stringify(models[0].meta.stops)
+      }) && new Set(models.map(function (m) { return m.mode })).size === models.length
+      if (compare) {
+        var selected = models[state.selected[0]] ? state.selected[0] : 0
+        children.push(h('div', { key: 'compare', style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          models.map(function (m, i) {
+            return h('button', { key: m.mode, type: 'button', 'aria-pressed': selected === i,
+              style: { flex: '1 0 92px', padding: '8px 4px', marginBottom: '6px', fontSize: '12px', borderRadius: '8px', cursor: 'pointer',
+                background: 'transparent', color: selected === i ? ACCENT : MUTED, border: '1px solid currentColor' },
+              onClick: function () { state.selected[1](i) } },
+              h('strong', { style: { display: 'block' } }, m.label), formatDuration(m.meta.durationS) || '耗时未知', h('span', { style: { display: 'block' } }, formatDistance(m.meta.distanceM)))
+          })))
+        models = [models[selected]]
+      }
       for (var k = 0; k < models.length; k += 1) {
+        applyCardState(models[k], state)
         var head = []
         if (models.length > 1) head.push('第 ' + (k + 1) + '/' + models.length + ' 条')
         head.push(models[k].label)
@@ -1362,7 +1513,15 @@ window.__ModuleLoader__.load({
         children.push(h('div', {
           key: 'more',
           style: { marginTop: '6px', fontSize: '12px', color: MUTED },
-        }, '本轮共 ' + card.total + ' 条路线，这里显示前 ' + MAX_TURN_ROUTES + ' 条'))
+        }, '本轮共 ' + card.total + ' 条不同路线，这里显示前 ' + MAX_TURN_ROUTES + ' 条'))
+      }
+      if (card.duplicates > 0) {
+        // 说明"合并了什么"，而不是把信息悄悄丢掉：用户看到条数与正文不一致时，
+        // 需要知道差额来自"模型重复调用了同样的起终点"，不是卡片漏画。
+        children.push(h('div', {
+          key: 'dedupe',
+          style: { marginTop: '6px', fontSize: '12px', color: MUTED },
+        }, '另有 ' + card.duplicates + ' 次重复调用（起终点与结果都相同，已合并）'))
       }
       if (card.displaced && card.produced > 0) {
         // 只在链式槽位下说这句：那是单选举席，我们把"本轮产出文件"那行挤掉了
@@ -1385,11 +1544,16 @@ window.__ModuleLoader__.load({
 
     /** 卡片的两处局部状态（折叠路书 / 静态地图是否加载失败）。 */
     function useCardState(react) {
-      return { expanded: react.useState(false), imageFailed: react.useState(false) }
+      return { embed: react.useState(''), selected: react.useState(0), expanded: react.useState(false), imageFailed: react.useState(false) }
     }
 
     /** 把局部状态接到模型上（组件体里无条件调用，遵守 hooks 规则）。 */
     function applyCardState(model, state) {
+      var id = model.mode + JSON.stringify(model.meta && [model.meta.provider, model.meta.stops || model.meta.line])
+      model.showEmbed = state.embed[0] === id
+      model.toggleEmbed = function () {
+        state.embed[1](function (current) { return current === id ? '' : id })
+      }
       model.expanded = state.expanded[0]
       model.onToggle = function () { state.expanded[1](!state.expanded[0]) }
       model.imageFailed = state.imageFailed[0]
@@ -1558,6 +1722,8 @@ window.__ModuleLoader__.load({
       sketchSvg: sketchSvg,
       turnRouteModel: turnRouteModel,
       turnRouteCardModel: turnRouteCardModel,
+      routeSignature: routeSignature,
+      dedupeRoutes: dedupeRoutes,
       routeTurnDefinition: routeTurnDefinition,
       selectTurnRoutes: selectTurnRoutes,
       slotKind: slotKind,
@@ -1568,6 +1734,8 @@ window.__ModuleLoader__.load({
       TURN_TAIL_ID: TURN_TAIL_ID,
       formatDistance: formatDistance,
       formatDuration: formatDuration,
+      embedUrl: embedUrl,
+      mainlandPreview: mainlandPreview,
       amapUri: amapUri,
       routeCardModel: routeCardModel,
       registerRouteCards: registerRouteCards,

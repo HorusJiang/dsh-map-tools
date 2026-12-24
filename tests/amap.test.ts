@@ -113,7 +113,7 @@ describe('AmapClient.route (driving)', () => {
     ])
   })
 
-  it('响应里没有折线时退化成起终点直线', async () => {
+  it('没有折线时禁止伪造直线', async () => {
     const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
     mockFetchOnce({
       status: '1',
@@ -123,7 +123,7 @@ describe('AmapClient.route (driving)', () => {
 
     const result = await local.route([121.4, 31.4], [121.5, 31.45], 'driving', {}, noopSignal)
 
-    expect(result.geometry).toEqual([[121.4, 31.4], [121.5, 31.45]])
+    expect(result.geometry).toEqual([])
   })
 
   it('throws on Amap API error', async () => {
@@ -141,6 +141,127 @@ describe('AmapClient.route (driving)', () => {
     // USER_KEY_PLAT_NOMATCH 少一个下划线，旧正则因此漏判，用户只看到裸错误码。
     mockFetchOnce({ status: '0', info: 'USERKEY_PLAT_NOMATCH', infocode: '10009' })
     await expect(client.route([0, 0], [1, 1], 'driving', {}, noopSignal)).rejects.toThrow(/Web 服务/)
+  })
+})
+
+describe('AmapClient.route (途经点与备选方案)', () => {
+  /** 两条 paths 的假响应（高德实测一条 9km 的路线也会给 3 条）。 */
+  const twoPaths = {
+    status: '1',
+    info: 'OK',
+    route: {
+      paths: [
+        {
+          distance: '237730',
+          cost: { duration: '15542' },
+          steps: [{ instruction: '主方案', step_distance: '100', cost: { duration: '10' }, polyline: '104.39,34.04;103.19,34.23' }],
+        },
+        {
+          distance: '262334',
+          cost: { duration: '17000' },
+          steps: [{ instruction: '备选方案', step_distance: '100', cost: { duration: '10' }, polyline: '104.39,34.04;104.03,34.43;103.19,34.23' }],
+        },
+      ],
+    },
+  }
+
+  it('把途经点真正发给高德（参数名是复数 waypoints，进缓存键）', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    const fetchFn = mockFetchOnce(twoPaths)
+
+    await local.route([104.393385, 34.047261], [103.18962, 34.23697], 'driving', {
+      waypoints: [[104.036731, 34.43833]],
+    }, noopSignal)
+
+    const url = String(fetchFn.mock.calls[0][0])
+    // 实测：单数 `waypoint` 被高德忽略且不报错，算出来的仍是起终点直达路线。
+    expect(url).toContain('waypoints=104.036731%2C34.43833')
+    expect(url).toContain('show_fields=polyline')
+  })
+
+  it('多个途经点按顺序用分号拼接', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    const fetchFn = mockFetchOnce(twoPaths)
+
+    await local.route([104, 34], [103, 34.2], 'driving', {
+      waypoints: [[104.03, 34.44], [103.6, 34.2]],
+    }, noopSignal)
+
+    const url = String(fetchFn.mock.calls[0][0])
+    expect(decodeURIComponent(url)).toContain('waypoints=104.03,34.44;103.6,34.2')
+  })
+
+  it('途经点相同的起点终点不会命中无途经点的缓存', async () => {
+    // 回归：缓存键原先只有 mode+起终点，先算直达、再算经停会拿到旧结果——
+    // 用户看到一条"没经过我想去的地方"的路线。
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    const fetchFn = vi.fn().mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => twoPaths,
+    }) as unknown as Response)
+    vi.stubGlobal('fetch', fetchFn)
+
+    await local.route([110, 30], [111, 31], 'driving', {}, noopSignal)
+    await local.route([110, 30], [111, 31], 'driving', { waypoints: [[110.5, 30.5]] }, noopSignal)
+
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(decodeURIComponent(String(fetchFn.mock.calls[1][0]))).toContain('waypoints=110.5,30.5')
+  })
+
+  it('不要求备选时不填 alternatives（默认行为不变）', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    mockFetchOnce(twoPaths)
+
+    const result = await local.route([104, 34], [103, 34.2], 'driving', {}, noopSignal)
+
+    expect(result.alternatives).toBeUndefined()
+    expect(result.distanceM).toBe(237730)
+  })
+
+  it('要求备选时把 paths[1..] 一并返回（旧代码直接丢掉了）', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    mockFetchOnce(twoPaths)
+
+    const result = await local.route([104, 34], [103, 34.2], 'driving', { alternatives: true }, noopSignal)
+
+    // 主方案不变。
+    expect(result.distanceM).toBe(237730)
+    expect(result.durationS).toBe(15542)
+    expect(result.alternatives).toEqual([{ provider: 'amap', distanceM: 262334, durationS: 17000 }])
+  })
+
+  it('只有一条方案时 alternatives 整个键缺失（而不是空数组）', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      route: { paths: [{ distance: '1000', cost: { duration: '60' }, steps: [{ instruction: '直行', polyline: '120,30;121,31' }] }] },
+    })
+
+    const result = await local.route([120, 30], [121, 31], 'driving', { alternatives: true }, noopSignal)
+
+    expect(result.alternatives).toBeUndefined()
+  })
+
+  it('备选里缺距离的坏方案被跳过，不废掉整批', async () => {
+    const local = new AmapClient({ key: 'test-key', timeoutMs: 5000, maxQps: 1000 })
+    mockFetchOnce({
+      status: '1',
+      info: 'OK',
+      route: {
+        paths: [
+          { distance: '1000', cost: { duration: '60' }, steps: [{ instruction: '直行', polyline: '120,30;121,31' }] },
+          { cost: { duration: '70' } },
+          { distance: '1200', cost: { duration: '80' } },
+        ],
+      },
+    })
+
+    const result = await local.route([120, 30], [121, 31], 'driving', { alternatives: true }, noopSignal)
+
+    expect(result.alternatives).toHaveLength(1)
+    expect(result.alternatives![0]).toMatchObject({ distanceM: 1200, durationS: 80 })
   })
 })
 
@@ -616,4 +737,15 @@ describe('AmapClient quota protection', () => {
     expect(fn).toHaveBeenCalledTimes(1)
     expect(second).toEqual(first)
   })
+})
+
+it('requests POI business fields and omits missing values', async () => {
+  const fetcher = mockFetchOnce({ status: '1', pois: [
+    {name:'甲', location:'116,39', business:{rating:'4.6',cost:'68',opentime_today:'09:00-20:00',tel:'123'}},
+    {name:'乙', location:'117,39', business:{rating:[],cost:'暂无',opentime_today:[]}},
+  ] })
+  const [a,b] = await client.poiSearch('餐馆样本',{},noopSignal)
+  expect(String(fetcher.mock.calls[0][0])).toContain('show_fields=business')
+  expect(a).toMatchObject({rating:4.6,averageCost:68,openingHours:'今日 09:00-20:00',tel:'123'})
+  expect(b).toEqual({name:'乙',location:[117,39]})
 })

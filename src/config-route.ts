@@ -12,7 +12,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { spawn } from 'node:child_process'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { configSummary, applyConfig, configPath, configFileExists } from './config-file.js'
+import { AmapClient } from './clients/amap.js'
+import { readConfig, configSummary, applyConfig, configPath, configFileExists } from './config-file.js'
 
 /** localhost, ::1, or anything in 127/8 — matching dsh's own /api fence. */
 function isLoopbackHost(hostname: string): boolean {
@@ -60,7 +61,7 @@ function openConfigFile(): void {
  *   never reaches the registered tool instances; without this the new provider
  *   or key only takes effect on the next plugin reload).
  */
-export function installConfigRoute(ctx: Context, reload: () => void = () => {}): void {
+export function installConfigRoute(ctx: Context, reload: () => void = () => {}, defaults: { amapKey?: string; timeoutMs?: number; maxQps?: number } = {}): void {
   const fn = ctx.inject as unknown as (
     deps: string[],
     callback: (scope: {
@@ -121,6 +122,49 @@ export function installConfigRoute(ctx: Context, reload: () => void = () => {}):
             chunks.push(chunk)
           }
           const patch = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+          if (patch.action === 'testKey') {
+            const saved = readConfig()
+            const key = (typeof patch.amapKey === 'string' && patch.amapKey.trim()) || saved.amapKey || defaults.amapKey
+            if (!key) return send(400, { error: '请先粘贴高德「Web 服务」Key。' })
+            const client = new AmapClient({ key, timeoutMs: saved.timeoutMs ?? defaults.timeoutMs ?? 10000,
+              maxQps: saved.maxQps ?? defaults.maxQps })
+            const controller = new AbortController()
+            res.once?.('close', () => controller.abort())
+            const signal = controller.signal
+            const checks: string[] = []
+            const points: [[number, number], [number, number]] = [[116.397428,39.90923],[116.434,39.914]]
+            const probes = [
+              ['地理编码', () => client.geocode('北京市天安门', signal)],
+              ['驾车规划', () => client.route(points[0], points[1], 'driving', {}, signal)],
+              ['静态地图', () => client.staticMap(points, { width: 128, height: 96 }, signal)],
+            ] as const
+            for (const [label, probe] of probes) {
+              try {
+                await probe()
+                checks.push(label + '通过')
+              } catch (error) {
+                if (signal.aborted) return
+                // Never return a raw network exception, URL or upstream message.
+                const reason = error instanceof Error ? error.message : ''
+                const code = reason.match(/\b1\d{4}\b/)?.[0]
+                const hints: Record<string, string> = {
+                  '10001': 'Key 无效，请检查复制内容或等待新 Key 生效。',
+                  '10002': '服务不可用，请检查该接口是否已开通。',
+                  '10005': '请检查高德控制台中的出口 IP 白名单。',
+                  '10006': '请检查绑定域名。', '10007': '请检查数字签名设置。',
+                  '10009': '平台不匹配，请创建「Web 服务」Key。',
+                  '10012': '权限不足，请在高德控制台检查授权。',
+                }
+                const hint = /配额/.test(reason) ? '今日配额用尽，请次日重试。'
+                  : /频繁|10004/.test(reason) ? '请求过于频繁，请稍后再试。'
+                  : /超时/.test(reason) ? '请求超时，请检查网络或增加超时时间。'
+                  : code ? hints[code] ?? '请检查接口权限和配额。' : '请求失败，请检查网络及高德服务状态。'
+                checks.push(label + '未通过' + (code ? '（' + code + '）' : '') + '，' + hint)
+                return send(200, { ok: false, checks })
+              }
+            }
+            return send(200, { ok: true, checks })
+          }
           applyConfig({
             provider: patch.provider as 'amap' | 'osm' | undefined,
             amapKey: patch.amapKey as string | undefined,

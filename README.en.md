@@ -122,13 +122,13 @@ Restart the client after installing: `dsh web` for the CLI (press `R` in the lau
 
 ```sh
 dsh plugin --profile web list                        # installed version
-dsh plugin --profile web add dsh-map-tools@^0.7.0    # upgrade
+dsh plugin --profile web add dsh-map-tools@^0.8.0    # upgrade
 dsh plugin --profile web remove dsh-map-tools        # uninstall
 ```
 
 On the desktop app the whole thing is in the UI: **Plugins** page → dsh-map-tools gives you the switch and **Uninstall**; **upgrading means re-installing with a named target version** (e.g. `dsh-map-tools@^0.8.0`), because the `^0.7.1` the page writes cannot reach 0.8.x on 0.x.
 
-> **The 0.x caret trap**: on 0.x, a caret like `^0.6.1` only allows the same minor, so it **cannot** resolve 0.7.x. Name the target version when upgrading (e.g. `dsh-map-tools@^0.7.0`) — the plugin-page install (Option 1) obeys the same rule.
+> **The 0.x caret trap**: on 0.x, a caret like `^0.7.4` only allows the same minor, so it **cannot** resolve 0.8.x. Name the target version when upgrading (e.g. `dsh-map-tools@^0.8.0`) — the plugin-page install (Option 1) obeys the same rule.
 
 ### Local development install
 
@@ -158,7 +158,7 @@ Any gas stations within 1km of 116.397428,39.90923?
 
 | Tool | What it does | Parameters | Free OSM | Amap |
 |---|---|---|---|---|
-| `map_driving_route` | Driving route planning | `origin`, `destination` (required; address or `"lng,lat"`); `waypoints` (`"lng,lat;lng,lat"`, **Amap only**); `alternatives` (default `false`) | ✅ | ✅ |
+| `map_driving_route` | Driving route planning | `origin`, `destination` (required; address or `"lng,lat"`); `waypoints` (`"lng,lat;lng,lat"`, up to 16 ordered stops); `alternatives` (default `false`) | ✅ | ✅ |
 | `map_walking_route` | Walking route planning | `origin`, `destination` | ✅ | ✅ |
 | `map_bicycling_route` | Bicycling route planning | `origin`, `destination` | ✅ | ✅ |
 | `map_transit_route` | Transit (bus / metro) planning | `origin`, `destination` | — | ✅ |
@@ -248,7 +248,8 @@ The static map is fetched **by the host** and the browser only receives a local 
 Degradation is always **stated**, never silent and never faked:
 
 - **No key**: driving / walking / bicycling work (OSRM); transit and POI search return Chinese guidance saying a key is required, with the application link; unstable Chinese geocoding suggests passing `"lng,lat"` coordinates or configuring a key.
-- **Key present but failing (for any reason)**: driving / walking / bicycling **fall back automatically** to the free OSRM source, and the result states why at the top (e.g. `Amap unavailable, fell back to the free open-source routing source (Amap key type mismatch (10009: …))`) — you still get a usable route, but you immediately know the key needs fixing. Transit has no free source, so it fails with an actionable message (reason + switch to driving/walking/bicycling).
+- **Routing** uses GCJ-02 for Amap and WGS84 for free routing. Use `coordinateSystem: "WGS84"` with coordinates to select free routing explicitly. Automatic fallback stops for transit, cancellation or possible coordinate offsets.
+- **Amap preview** sends stops to Amap only on expansion and replans the route. The mainland display conversion is approximate and can be inaccurate in nearby countries. Use the original geometry for comparison. The settings page can test a Web Service key without saving it. [FOSSGIS](https://routing.openstreetmap.de/about.html) routing is limited to one request per second across modes.
 - **Wrong key type**: `10009 / USERKEY_PLAT_NOMATCH` explicitly says to request a **"Web Service"** key (not "Web (JS API)"), instead of surfacing a bare error code.
 - The free sources' CJK weakness is a **deliberate design choice**: instead of trying to "fix" it, the plugin points at a clear remedy.
 
