@@ -13,14 +13,35 @@ export interface RouteStep {
   durationS: number
 }
 
+/**
+ * 主方案之外的另一条备选方案（只有摘要，没有分段指引）。
+ *
+ * 存在的意义是回答"有没有别的走法"：模型实测会为了比较方案再调一次同样的
+ * 起终点，而数据源每次都会连备选一起返回，丢掉它们只会换来一次多余的调用。
+ */
+export interface RouteAlternative {
+  /** 产出该方案的源：'amap' | 'osrm'。 */
+  provider: 'amap' | 'osrm'
+  /** 方案总距离（米）。 */
+  distanceM: number
+  /** 方案预计耗时（秒）。 */
+  durationS: number
+}
+
 /** Normalized route result, provider-agnostic. */
 export interface RouteResult {
+  fetchedAt?: string
   /** Provider that produced this result: 'amap' | 'osrm'. */
   provider: 'amap' | 'osrm'
   /** Total distance in meters. */
   distanceM: number
   /** Total duration in seconds. */
   durationS: number
+  /**
+   * 主方案之外的备选方案（按数据源给出的顺序）。
+   * 只在调用方**显式要求**备选时才填；数据源没有别的走法时是整个键缺失。
+   */
+  alternatives?: RouteAlternative[]
   /** Compact polyline string (Amap format) or GeoJSON line, depending on provider. */
   polyline: string
   /**
@@ -63,6 +84,9 @@ export interface PoiResult {
   /** POI category/type label. */
   type?: string
   address?: string
+  openingHours?: string
+  rating?: number
+  averageCost?: number
   tel?: string
   /** Distance in meters from the query location (around-search only). */
   distanceM?: number

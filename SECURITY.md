@@ -7,8 +7,8 @@ versions receive fixes only when a security issue is backported explicitly.
 
 | Version | Supported |
 |---|---|
-| latest (0.7.x) | ✅ |
-| < 0.7.0 | ❌ |
+| latest (0.8.x) | ✅ |
+| < 0.8.0 | ❌ |
 
 The row above names the line, not a patch release: whatever `package.json` currently
 declares is the supported one. It has drifted before (it read `0.6.x` while the package

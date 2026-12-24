@@ -146,3 +146,24 @@ describe('config-route POST → reload wiring', () => {
     dispose()
   })
 })
+
+describe('Key 诊断不保存、不中转免费源', () => {
+  it.each([['10009','Web 服务'], ['10003','配额'], ['10005','白名单'], ['10001','无效']])('%s', async (code, hint) => {
+    const { ctx, routes, dispose } = contextWithWebServer()
+    const reload = vi.fn()
+    installConfigRoute(ctx, reload)
+    const key = 'test-only-private-string'
+    const fetcher = vi.fn(async () => Response.json({ status: '0', infocode: code, info: key }))
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const { req, res, read } = harness({ method: 'POST', [Symbol.asyncIterator]: async function* () {
+        yield Buffer.from(JSON.stringify({ action: 'testKey', amapKey: key }))
+      } })
+      await routes[0].handler(req, res)
+      expect(read().body).toContain(hint)
+      expect(read().body).not.toContain(key)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(reload).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals(); dispose() }
+  })
+})

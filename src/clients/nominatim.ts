@@ -1,3 +1,4 @@
+import { request } from './network.js'
 /** Nominatim (OpenStreetMap) geocoding client — free fallback, 1 QPS policy. */
 
 import type { GeocodeResult, LngLat } from '../types.js'
@@ -25,23 +26,14 @@ export class NominatimClient {
   private async get(path: string, params: Record<string, string>, signal: AbortSignal): Promise<unknown> {
     const url = new URL(`${this.opts.baseUrl ?? PUBLIC_NOMINATIM}${path}`)
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
-    let res: Response
+    let body: unknown
     try {
-      res = await fetch(url, {
-        signal,
-        headers: { Accept: 'application/json', 'User-Agent': this.opts.userAgent },
-      })
+      body = await request(url, signal, this.opts.timeoutMs, res => res.json(), { 'User-Agent': this.opts.userAgent })
     } catch (err) {
-      // Network-layer failure (DNS, timeout, blocked host). On CN networks
-      // nominatim.openstreetmap.org is often unreachable — guide the user to
-      // the Amap key instead of surfacing a bare `fetch failed`.
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(
-        `无法访问 Nominatim 免费地理编码服务（${reason}）。部分网络环境下该服务不可达，建议在插件配置中设置高德 amapKey（https://console.amap.com/dev/key/app）以获得稳定的地理编码。`,
-      )
+      signal.throwIfAborted()
+      throw new Error('无法访问 Nominatim（' + (err instanceof Error ? err.message : '网络异常') + '）。请检查网络或配置高德 amapKey。')
     }
-    if (!res.ok) throw new Error(`Nominatim HTTP ${res.status}: ${res.statusText}`)
-    return res.json()
+    return body
   }
 
   /** Forward geocode. */

@@ -1,6 +1,7 @@
+import { PendingRequests, request as network } from './network.js'
 /** Amap (高德) Web Service API client. */
 
-import type { GeocodeResult, LngLat, PoiResult, RouteResult, RouteStep } from '../types.js'
+import type { GeocodeResult, LngLat, PoiResult, RouteAlternative, RouteResult, RouteStep } from '../types.js'
 import { formatLngLat } from '../types.js'
 import { decodeAmapPolyline, dedupeGeometry, compactLine } from '../geo.js'
 
@@ -75,6 +76,7 @@ class RateLimiter {
   /** 排队等待自己的发送窗口；signal 中断时抛错。 */
   acquire(signal: AbortSignal): Promise<void> {
     const run = this.tail.then(async () => {
+      signal.throwIfAborted()
       const now = Date.now()
       const wait = Math.max(0, this.lastSend + this.intervalMs - now)
       if (wait > 0) await sleep(wait, signal)
@@ -82,7 +84,11 @@ class RateLimiter {
     })
     // 链继续推进：某个请求失败（如被 abort）不阻塞后续请求。
     this.tail = run.catch(() => undefined)
-    return run
+    return new Promise<void>((resolve, reject) => {
+      const cancel = () => reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
+      run.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+    })
   }
 }
 
@@ -120,7 +126,7 @@ class TtlCache<V> {
 /** 各请求类型的缓存 TTL。 */
 const CACHE_TTL = {
   geo: 24 * 60 * 60 * 1000, // 地理编码结果基本不变
-  route: 60 * 60 * 1000, // 路线/路况 1 小时内可复用
+  route: 5 * 60 * 1000, // 缩短路线缓存，减少旧耗时的影响
   poi: 60 * 60 * 1000,
 } as const
 
@@ -133,6 +139,7 @@ const CACHE_TTL = {
  * 请求时才存在——不带就是"直线"（实测见 CHANGELOG 0.6.0 前的排查记录）。
  */
 interface DirectionV5Response {
+  fetchedAt: string
   route: {
     paths: Array<{
       distance: string
@@ -159,6 +166,7 @@ interface DirectionV5Response {
 
 /** Amap v5 transit integrated response shape (subset). */
 interface TransitV5Response {
+  fetchedAt: string
   route: {
     transits: Array<{
       distance: string
@@ -204,7 +212,7 @@ interface TransitV5Response {
 function parseAmapLocation(text: string | undefined): LngLat | undefined {
   if (typeof text !== 'string') return undefined
   const parts = text.split(',')
-  if (parts.length !== 2) return undefined
+  if (parts.length !== 2 || parts.some(p => !p.trim())) return undefined
   const lng = Number(parts[0])
   const lat = Number(parts[1])
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) return undefined
@@ -225,6 +233,47 @@ function readDuration(node: { cost?: { duration?: string }; duration?: string } 
 function readStepDistance(step: { step_distance?: string; distance?: string }): number {
   const value = Number(step.step_distance ?? step.distance ?? 0)
   return Number.isFinite(value) ? value : 0
+}
+
+/**
+ * 把途经点编成高德 v5 的入参格式 `"lng,lat;lng,lat"`；空列表得到空串。
+ *
+ * 往返二进制的坐标交给 `formatLngLat`：高德只认十进制写法，科学计数法
+ * （`1e-7` 之类）会被当成非法坐标拒绝。
+ *
+ * @param points - 途经点序列（已解析成坐标）。
+ * @returns 入参文本；没有有效途经点时为空串。
+ */
+function formatWaypoints(points: readonly LngLat[] | undefined): string {
+  if (!Array.isArray(points) || points.length === 0) return ''
+  const parts: string[] = []
+  for (const point of points) {
+    if (!Array.isArray(point) || point.length < 2) continue
+    if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) continue
+    parts.push(formatLngLat([point[0], point[1]]))
+  }
+  return parts.join(';')
+}
+
+/**
+ * 把 `paths[1..]` 投影成备选方案摘要。
+ *
+ * 只留距离与耗时：备选不具备"经过哪条路"的细节，而模型要回答的正是
+ * "有没有更快的走法"。缺字段的坏方案直接跳过，不让一条脏数据废掉整批。
+ *
+ * @param paths - 主方案之后的 `paths` 元素。
+ * @returns 备选方案数组（可能为空）。
+ */
+function readAlternatives(
+  paths: ReadonlyArray<{ distance?: string; cost?: { duration?: string }; duration?: string }>,
+): RouteAlternative[] {
+  const out: RouteAlternative[] = []
+  for (const path of paths) {
+    const distanceM = Number(path.distance ?? 0)
+    if (!Number.isFinite(distanceM) || distanceM <= 0) continue
+    out.push({ provider: 'amap', distanceM, durationS: readDuration(path) })
+  }
+  return out
 }
 
 /**
@@ -283,6 +332,7 @@ export interface AmapClientOptions {
 }
 
 export class AmapClient {
+  private readonly pending = new PendingRequests()
   private readonly limiter: RateLimiter
   private readonly geoCache = new TtlCache<unknown>(CACHE_TTL.geo)
   private readonly routeCache = new TtlCache<unknown>(CACHE_TTL.route)
@@ -306,15 +356,36 @@ export class AmapClient {
     signal: AbortSignal,
     opts: { cache?: TtlCache<unknown>; cacheKey?: string; retries?: number } = {},
   ): Promise<T> {
-    await this.limiter.acquire(signal)
+    signal.throwIfAborted()
     if (opts.cache && opts.cacheKey) {
       const hit = opts.cache.get(opts.cacheKey)
       if (hit !== undefined) return hit as T
     }
+    const key = opts.cacheKey ?? JSON.stringify([path, params])
+    return this.pending.join(key, signal, async shared => {
+      const deadline = AbortSignal.timeout(this.opts.timeoutMs)
+      const combined = AbortSignal.any([shared, deadline])
+      try {
+        return await this.load<T>(path, params, combined, opts)
+      } catch (err) {
+        if (deadline.aborted) throw new Error('高德请求超时，请检查网络或增加超时时间。')
+        throw err
+      }
+    })
+  }
+
+  private async load<T>(path: string, params: Record<string, string>, signal: AbortSignal,
+    opts: { cache?: TtlCache<unknown>; cacheKey?: string; retries?: number }): Promise<T> {
     const retries = opts.retries ?? 0
     let attempt = 0
     for (;;) {
       try {
+        await this.limiter.acquire(signal)
+        signal.throwIfAborted()
+        if (opts.cache && opts.cacheKey) {
+          const cached = opts.cache.get(opts.cacheKey)
+          if (cached !== undefined) return cached as T
+        }
         const body = await this.rawGet<T>(path, params, signal)
         if (opts.cache && opts.cacheKey) opts.cache.set(opts.cacheKey, body)
         return body
@@ -337,25 +408,13 @@ export class AmapClient {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== '') url.searchParams.set(k, v)
     }
-    // Combine the caller's abort signal with a per-request timeout.
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error(`Amap request timed out after ${this.opts.timeoutMs}ms`)), this.opts.timeoutMs)
-    const onAbort = () => controller.abort(signal.reason)
-    if (signal.aborted) controller.abort(signal.reason)
-    else signal.addEventListener('abort', onAbort, { once: true })
-    let res: Response
-    try {
-      res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(`高德地图服务请求失败（${reason}）。请检查 amapKey 是否有效：https://console.amap.com/dev/key/app`)
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
+    const body = await network(url, signal, this.opts.timeoutMs, res => res.json(), {}, false) as {
+      status?: string; info?: string; infocode?: string; [k: string]: unknown
     }
-    if (!res.ok) throw new Error(`Amap HTTP ${res.status}: ${res.statusText}`)
-    const body = (await res.json()) as { status?: string; info?: string; infocode?: string; [k: string]: unknown }
-    if (body.status === '1') return body as T
+    if (body.status === '1') {
+      if (path.startsWith('v5/direction/')) body.fetchedAt = new Date().toISOString()
+      return body as T
+    }
     this.throwAmapError(body.infocode ?? '?', body.info ?? 'unknown')
   }
 
@@ -365,6 +424,7 @@ export class AmapClient {
    * @param info - 高德 `info` 文案。
    */
   private throwAmapError(infocode: string, info: string): never {
+    if (this.opts.key.length >= 8) info = info.replaceAll(this.opts.key, '[已隐藏]')
     // key 类型不匹配是**最常见**的用户错误，而且报错文本最没有指向性，所以单独
     // 识别并把"该申请哪种 key"直接说出来。实测高德的原文是
     // `USERKEY_PLAT_NOMATCH`（USERKEY 连写，中间没有下划线）——按
@@ -378,15 +438,15 @@ export class AmapClient {
       )
     }
     // Key-related errors are the most common user mistake — guide them to fix it.
-    if (infocode === '10001' || infocode === '10003' || /INVALID_USER_KEY/i.test(info)) {
+    if (infocode === '10001' || /INVALID_USER_KEY/i.test(info)) {
       throw new Error(`高德 key 无效或未生效（${infocode}: ${info}）。请检查插件配置中的 amapKey 是否正确，或前往 https://console.amap.com/dev/key/app 重新申请。`)
     }
     // 配额类错误：QPS 超限（10020/10021）可重试，日配额超限（10022/10023）不可。
     if (infocode === '10020' || infocode === '10021' || /QPS_HAS_EXCEEDED/i.test(info)) {
       throw new AmapQuotaError(infocode, `高德请求过于频繁（QPS 超限：${info}）。插件已自动限速排队并重试；若持续出现，可在插件配置中调低 maxQps 减少并发。`, true)
     }
-    if (infocode === '10022' || infocode === '10023' || /QUOTA_HAS_EXCEEDED/i.test(info)) {
-      throw new AmapQuotaError(infocode, `高德今日配额已用尽（${info}）。请明天再试，或前往 https://console.amap.com/dev/key/app 查看当前配额。`, false)
+    if (infocode === '10003' || infocode === '10022' || infocode === '10023' || /QUOTA_HAS_EXCEEDED/i.test(info)) {
+      throw new AmapQuotaError(infocode, `高德今日配额已用尽（${infocode}: ${info}）。请明天再试，或前往 https://console.amap.com/dev/key/app 查看当前配额。`, false)
     }
     throw new Error(`Amap API error ${infocode}: ${info}`)
   }
@@ -401,24 +461,10 @@ export class AmapClient {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== '') url.searchParams.set(k, v)
     }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error(`Amap request timed out after ${this.opts.timeoutMs}ms`)), this.opts.timeoutMs)
-    const onAbort = () => controller.abort(signal.reason)
-    if (signal.aborted) controller.abort(signal.reason)
-    else signal.addEventListener('abort', onAbort, { once: true })
-    let res: Response
-    try {
-      res = await fetch(url, { signal: controller.signal, headers: { Accept: 'image/png,application/json' } })
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(`高德地图服务请求失败（${reason}）。请检查 amapKey 是否有效：https://console.amap.com/dev/key/app`)
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-    }
-    if (!res.ok) throw new Error(`Amap HTTP ${res.status}: ${res.statusText}`)
-    const type = res.headers.get('content-type') ?? ''
-    const bytes = new Uint8Array(await res.arrayBuffer())
+    const { type, bytes } = await network(url, signal, this.opts.timeoutMs, async res => ({
+      type: res.headers.get('content-type') ?? '',
+      bytes: new Uint8Array(await res.arrayBuffer()),
+    }), { Accept: 'image/png,application/json' }, false)
     if (/image\//i.test(type)) return bytes
     let body: { infocode?: string; info?: string } = {}
     try {
@@ -453,15 +499,15 @@ export class AmapClient {
     opts: { width: number; height: number; markers?: boolean },
     signal: AbortSignal,
   ): Promise<Uint8Array> {
+    signal.throwIfAborted()
     if (line.length < 2) throw new Error('静态地图至少需要两个坐标点')
     const width = Math.max(64, Math.min(1024, Math.round(opts.width)))
     const height = Math.max(64, Math.min(1024, Math.round(opts.height)))
     const encoded = compactLine(line, 160)
-    const cacheKey = `staticmap:${width}x${height}:${encoded}`
+    const cacheKey = `staticmap:${width}x${height}:${opts.markers !== false}:${encoded}`
     const hit = this.mapCache.get(cacheKey)
     if (hit !== undefined) return hit
 
-    await this.limiter.acquire(signal)
     const params: Record<string, string> = { size: `${width}*${height}` }
     // 所有点重合的退化"路线"没有外包框，高德无从适配；退回定点取景。
     let minLng = Infinity
@@ -487,32 +533,52 @@ export class AmapClient {
       const end = line[line.length - 1]!
       params.markers = `mid,0x22A06B,起:${start[0]},${start[1]}|mid,0xE05C5C,终:${end[0]},${end[1]}`
     }
-    const bytes = await this.rawGetBytes('v3/staticmap', params, signal)
-    this.mapCache.set(cacheKey, bytes)
-    return bytes
+    return this.pending.join(cacheKey, signal, async shared => {
+      const deadline = AbortSignal.timeout(this.opts.timeoutMs)
+      const combined = AbortSignal.any([shared, deadline])
+      try {
+        await this.limiter.acquire(combined)
+        const bytes = await this.rawGetBytes('v3/staticmap', params, combined)
+        this.mapCache.set(cacheKey, bytes)
+        return bytes
+      } catch (err) {
+        if (deadline.aborted) throw new Error('高德静态地图请求超时。')
+        throw err
+      }
+    })
   }
 
   /**
    * Plan a route. `mode` maps to the Amap endpoint.
    * Transit requires city1/city2 (origin/destination city names).
+   *
+   * @param opts.waypoints - 途经点（按顺序经过）；只有 v5 驾车支持。
+   * @param opts.alternatives - 是否把主方案之外的方案一并返回。
    */
   async route(
     origin: LngLat,
     destination: LngLat,
     mode: 'driving' | 'transit' | 'walking' | 'bicycling',
-    opts: { city1?: string; city2?: string } = {},
+    opts: { city1?: string; city2?: string; waypoints?: readonly LngLat[]; alternatives?: boolean } = {},
     signal: AbortSignal,
   ): Promise<RouteResult> {
     if (mode === 'transit') {
       return this.transitRoute(origin, destination, opts, signal)
     }
     const path = `v5/direction/${mode}`
+    // 途经点是**影响算路结果**的入参，必须进缓存键——否则先算无途经点、再算
+    // 带途经点时会命中前者的缓存，用户看到一条没有经过途经点的路线。
+    const waypointText = mode === 'driving' ? formatWaypoints(opts.waypoints) : ''
     const cacheKey = `route:${mode}:${formatLngLat(origin)}:${formatLngLat(destination)}`
+      + (waypointText === '' ? '' : `:wp=${waypointText}`)
     const body = await this.request<DirectionV5Response>(
       path,
       {
         origin: formatLngLat(origin),
         destination: formatLngLat(destination),
+        // v5 的途经点参数名是复数 `waypoints`（实测单数 `waypoint` 被忽略、
+        // 算出来的仍是起终点直达路线，且高德不报错）。
+        ...(waypointText === '' ? {} : { waypoints: waypointText }),
         // show_fields 是 v5 的必填开关：不请求就拿不到折线（几何会退化成直线）
         // 和 cost.duration（方案耗时）。这两样都是卡片要用的。
         show_fields: 'polyline,cost',
@@ -520,26 +586,35 @@ export class AmapClient {
       signal,
       { cache: this.routeCache, cacheKey, retries: 1 },
     )
-    const path0 = body.route.paths[0]
-    if (!path0) throw new Error('Amap returned no route path')
+    const paths = body.route?.paths ?? []
+    const path0 = paths[0]
+    if (!path0) throw new Error('高德未找到可用路线。')
+    if (!Number.isFinite(Number(path0.distance)) || Number(path0.distance) < 0) throw new Error('高德路线距离无效。')
     const steps: RouteStep[] = (path0.steps ?? []).map((s) => ({
       instruction: s.instruction ?? '',
       distanceM: readStepDistance(s),
       durationS: readDuration(s),
     }))
-    // 真实路线几何：高德把折线拆在每一步里，按步序拼接；缺失时退成起终点直线。
+    // 真实路线几何：高德把折线拆在每一步里，按步序拼接；缺失时只展示文字。
     // 相邻步的首尾点通常重复，交给 dedupeGeometry 去掉。
     const line: LngLat[] = []
     for (const s of path0.steps ?? []) line.push(...decodeAmapPolyline(s.polyline))
     const geometry = dedupeGeometry(line)
+    // 备选方案：高德**本来就会**一次返回多条 paths（实测北京一条 9km 的路线也
+    // 返回 3 条），旧代码只留 paths[0]、其余直接丢掉——于是模型问"有没有别的
+    // 走法"时只能重算一遍同样的起终点，那一趟会在回合尾部多出一张重复的地图卡。
+    // 只有调用方明确要备选时才填，保持"默认行为不变"。
+    const alternatives = opts.alternatives === true ? readAlternatives(paths.slice(1)) : undefined
     return {
       provider: 'amap',
+      fetchedAt: body.fetchedAt,
       distanceM: Number(path0.distance ?? 0),
       durationS: readDuration(path0),
       polyline: steps.map((s) => s.instruction).join(' → '),
       points: [origin, destination],
-      geometry: geometry.length >= 2 ? geometry : [origin, destination],
+      geometry: geometry.length >= 2 ? geometry : [],
       steps,
+      ...(alternatives !== undefined && alternatives.length > 0 ? { alternatives } : {}),
     }
   }
 
@@ -594,13 +669,14 @@ export class AmapClient {
     const line = dedupeGeometry(transitGeometry(transit0.segments ?? []))
     return {
       provider: 'amap',
+      fetchedAt: body.fetchedAt,
       distanceM: Number(transit0.distance ?? 0),
       // v5 公交把方案耗时放在 cost.duration；旧代码只读 duration，导致
       // 公交永远显示"耗时未知"（渲染层用 durationS > 0 判断）。
       durationS: readDuration(transit0),
       polyline: steps.map((s) => s.instruction).join(' → '),
       points: [origin, destination],
-      geometry: line.length >= 2 ? line : [origin, destination],
+      geometry: line.length >= 2 ? line : [],
       steps,
     }
   }
@@ -616,8 +692,9 @@ export class AmapClient {
     )
     const first = body.geocodes?.[0]
     if (!first) throw new Error(`Amap could not geocode address: ${address}`)
-    const [lng, lat] = first.location.split(',').map(Number)
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) throw new Error('Amap geocode returned invalid location')
+    const coord = parseAmapLocation(first.location)
+    if (!coord) throw new Error('高德返回了无效坐标，请换用更完整的地址。')
+    const [lng, lat] = coord
     const district = optionalText(first.district)
     const adcode = optionalText(first.adcode)
     return {
@@ -665,7 +742,7 @@ export class AmapClient {
     const cacheKey = `poi:text:${keywords}:${region}:${opts.cityLimit ? '1' : '0'}`
     const body = await this.request<{ pois: Array<Record<string, unknown>> }>(
       'v5/place/text',
-      { keywords, region, city_limit: opts.cityLimit ? 'true' : 'false' },
+      { keywords, region, show_fields: 'business', city_limit: opts.cityLimit ? 'true' : 'false' },
       signal,
       { cache: this.poiCache, cacheKey },
     )
@@ -682,6 +759,7 @@ export class AmapClient {
       {
         location: formatLngLat(location),
         keywords,
+        show_fields: 'business',
         radius,
         types,
       },
@@ -760,7 +838,14 @@ function toPoi(p: Record<string, unknown>, withDistance = false): PoiResult[] {
   if (type !== undefined) item.type = type
   const address = optionalText(p.address)
   if (address !== undefined) item.address = address
-  const tel = optionalText(p.tel)
+  const business = (p.business ?? {}) as Record<string, unknown>
+  const hours = optionalText(business.opentime_week) ?? optionalText(business.opentime_today)
+  if (hours) item.openingHours = optionalText(business.opentime_week) ? hours : '今日 ' + hours
+  for (const [key, raw] of [['rating', business.rating], ['averageCost', business.cost]] as const) {
+    const n = typeof raw === 'number' ? raw : Number(optionalText(raw))
+    if (Number.isFinite(n) && n > 0 && (key !== 'rating' || n <= 5)) item[key] = n
+  }
+  const tel = optionalText(business.tel) ?? optionalText(p.tel)
   if (tel !== undefined) item.tel = tel
   if (withDistance) {
     const distance = Number(optionalText(p.distance))

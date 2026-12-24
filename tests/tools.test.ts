@@ -447,8 +447,116 @@ describe('工具输出必须是宿主要求的无损 JSON（issue #20 的失败�
   })
 })
 
-describe('route tool OSRM fallback on Amap quota errors', () => {
+describe('map_driving_route 的途经点', () => {
   const execCtx = { signal: new AbortController().signal } as never
+
+  /** 记录高德被调用时收到的选项。 */
+  function captureClients(): { tools: ReturnType<typeof makeContext>['tools']; seen: Array<Record<string, unknown>> } {
+    const { ctx, tools } = makeContext()
+    const seen: Array<Record<string, unknown>> = []
+    const clients: MapClients = {
+      amap: {
+        route: async (_o: unknown, _d: unknown, _m: unknown, opts: Record<string, unknown>) => {
+          seen.push(opts)
+          return {
+            provider: 'amap',
+            distanceM: 262334,
+            durationS: 17000,
+            polyline: '',
+            points: [],
+            geometry: [[104.39, 34.04], [104.03, 34.43], [103.19, 34.23]],
+            steps: [],
+          }
+        },
+      } as never,
+      osrm: { route: async () => ({ provider: 'osrm', distanceM: 1, durationS: 1, polyline: '', points: [], geometry: [], steps: [] }) } as never,
+      resolve: noopResolve,
+      resolveCity: async () => '',
+    }
+    registerRouteTools(ctx, clients, [])
+    return { tools, seen }
+  }
+
+  it('途经点真的传给了数据源，并在可见文本里回显', async () => {
+    // 回归：旧代码把 args.waypoints 原样塞进返回值（还因此撞 schema），却从未
+    // 传给高德——模型以为"经岷县"生效了，实际拿到的仍是起终点直达路线。
+    const { tools, seen } = captureClients()
+    const def = tools.registered.get('map_driving_route')!
+    const args = {
+      origin: '104.393385,34.047261',
+      destination: '103.18962,34.23697',
+      waypoints: '104.036731,34.43833',
+    }
+
+    const result = (await def.execute(args, execCtx)) as { waypoints?: string }
+    expect(seen[0]!.waypoints).toEqual([[104.036731, 34.43833]])
+    expect(result.waypoints).toBe('104.036731,34.43833')
+    const text = def.output.render!(args, result as never).map((b) => b.text).join('\n')
+    expect(text).toContain('途经点：104.036731,34.43833')
+  })
+
+  it('返回值通过输出 schema 校验（waypoints 曾因未声明让整次调用失败）', async () => {
+    // 回归：schema 是 additionalProperties:false，旧代码返回 value.waypoints
+    // 却没在 schema 里声明它——整次调用报 "is not a declared property"，
+    // 用户一条路线都拿不到，只在过程区看到一行英文错误。
+    const { tools } = captureClients()
+    const def = tools.registered.get('map_driving_route')!
+    const result = await def.execute({
+      origin: '104.393385,34.047261',
+      destination: '103.18962,34.23697',
+      waypoints: '104.036731,34.43833',
+    }, execCtx)
+
+    expect(isLosslessJson(result)).toBe(true)
+    expect(validateJsonSchemaValue(def.output.schema, result, 'value')).toEqual([])
+  })
+
+  it('多个途经点按顺序解析', async () => {
+    const { tools, seen } = captureClients()
+    const def = tools.registered.get('map_driving_route')!
+    await def.execute({
+      origin: '104,34',
+      destination: '103,34.2',
+      waypoints: '104.03,34.44; 103.6,34.2',
+    }, execCtx)
+
+    expect(seen[0]!.waypoints).toEqual([[104.03, 34.44], [103.6, 34.2]])
+  })
+
+  it('途经点不是坐标时给出可操作的中文错误，且不打任何上游请求', async () => {
+    const { tools, seen } = captureClients()
+    const def = tools.registered.get('map_driving_route')!
+
+    await expect(def.execute({
+      origin: '104,34',
+      destination: '103,34.2',
+      waypoints: '岷县',
+    }, execCtx)).rejects.toThrow(/途经点.*坐标.*map_geocode/s)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('非驾车模式拒绝途经点（高德只有驾车支持）', async () => {
+    const { tools, seen } = captureClients()
+    const def = tools.registered.get('map_walking_route')!
+    await expect(def.execute({ origin: '104,34', destination: '103,34.2', waypoints: '岷县' }, execCtx)).rejects.toThrow('仅驾车')
+    expect(seen).toHaveLength(0)
+  })
+
+  it('禁止将高德坐标静默传给免费源', async () => {
+    const { ctx, tools } = makeContext()
+    const clients: MapClients = {
+      amap: { route: async () => { throw new Error('boom') } } as never,
+      osrm: { route: async () => ({ provider: 'osrm', distanceM: 5000, durationS: 300, polyline: '', points: [], geometry: [], steps: [] }) } as never,
+      resolve: noopResolve,
+      resolveCity: async () => '',
+    }
+    registerRouteTools(ctx, clients, [])
+    const def = tools.registered.get('map_driving_route')!
+    await expect(def.execute({ origin: '104,34', destination: '103,34.2', waypoints: '104.03,34.44' }, execCtx)).rejects.toThrow('坐标偏移')
+  })
+})
+
+describe('route tool OSRM fallback on Amap quota errors', () => {  const execCtx = { signal: new AbortController().signal } as never
 
   function amapQuotaClients(): { clients: MapClients; tools: ReturnType<typeof makeContext>['tools'] } {
     const { ctx, tools } = makeContext()

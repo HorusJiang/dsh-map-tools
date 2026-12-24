@@ -130,7 +130,7 @@ export function apply(ctx: Context, config: ConfigType): void {
   // The settings card route + namespace (modlens pattern): the card reads and
   // writes ~/.dsh-map-tools/config.json through the loopback route, and the
   // tools rebuild on a save (route POST → reload).
-  installConfigRoute(ctx, reload)
+  installConfigRoute(ctx, reload, config)
   // 卡片要的静态地图（真地图 + 高德绘制的路线）也走回环路由：key 留在宿主，
   // 浏览器只拿图片。没有 amapKey 时路由返回 409，卡片自动退回自绘示意图。
   installStaticMapRoute(ctx, () => current?.amap)

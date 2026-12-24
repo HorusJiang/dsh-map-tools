@@ -22,14 +22,19 @@ export interface MapClients {
 interface RouteArgs {
   origin: string
   destination: string
-  /** Optional waypoints, e.g. "116.4,39.9;116.5,39.9" (Amap driving only). */
+  /** Optional waypoints, e.g. "116.4,39.9;116.5,39.9" (driving only). */
   waypoints?: string
   /** Request alternative routes when the provider supports it. */
+  coordinateSystem?: string
   alternatives?: boolean
 }
 
 /** 工具返回值里路线相关字段的签名（`render` 与 `presentationMeta` 共用）。 */
 interface RouteValue {
+  fetchedAt?: string
+  coordinateSystem?: string
+  mode?: string
+  stops?: LngLat[]
   provider: string
   distanceM: number
   durationS: number
@@ -41,6 +46,8 @@ interface RouteValue {
   toName?: string
   steps: Array<{ instruction: string; distanceM: number; durationS: number }>
   alternatives?: Array<{ provider: string; distanceM: number; durationS: number }>
+  /** 实际生效的途经点（回显给模型确认，卡片的几何已经经过它们）。 */
+  waypoints?: string
   /** 降级说明（例如"高德不可用，已降级到免费源"）；正常结果没有这个键。 */
   notice?: string
 }
@@ -58,6 +65,9 @@ export type RouteCardMeta = {
   v: 1
   /** 卡片类型判别字段。 */
   kind: 'route'
+  stops?: LngLat[]
+  notice?: string
+  coordinateSystem?: string
   provider: 'amap' | 'osrm'
   distanceM: number
   durationS: number
@@ -86,6 +96,9 @@ export function routeCardMeta(value: RouteValue): RouteCardMeta {
   return {
     v: 1,
     kind: 'route',
+    ...(value.stops ? { stops: value.stops } : {}),
+    ...(value.notice ? { notice: value.notice } : {}),
+    ...(value.coordinateSystem ? { coordinateSystem: value.coordinateSystem } : {}),
     provider: value.provider === 'osrm' ? 'osrm' : 'amap',
     distanceM: Number.isFinite(value.distanceM) ? value.distanceM : 0,
     durationS: Number.isFinite(value.durationS) ? value.durationS : 0,
@@ -132,14 +145,59 @@ function briefReason(err: unknown): string {
 function routeValue(result: RouteResult, names: PlaceNames = {}): RouteValue {
   return {
     provider: result.provider,
+    ...(result.fetchedAt ? { fetchedAt: result.fetchedAt } : {}),
+    coordinateSystem: result.provider === 'amap' ? 'GCJ-02' : 'WGS84',
     distanceM: result.distanceM,
     durationS: result.durationS,
     polyline: result.polyline,
-    geometry: result.geometry,
+    geometry: result.geometry ?? [],
     steps: result.steps,
+    // 备选只在数据源真的给出来时出现；空数组整键省略，免得模型看见"另有 0 条"。
+    ...(Array.isArray(result.alternatives) && result.alternatives.length > 0
+      ? { alternatives: result.alternatives }
+      : {}),
     ...(names.fromName !== undefined ? { fromName: names.fromName } : {}),
     ...(names.toName !== undefined ? { toName: names.toName } : {}),
   }
+}
+
+/**
+ * 解析 `waypoints` 入参（`"lng,lat;lng,lat"`）。
+ *
+ * 途经点只接受坐标：高德 v5 的 `waypoints` 只吃 `"lng,lat"`，而这里的工具
+ * 参数里同时可能出现地名与坐标，逐个解析地名会额外消耗地理编码配额。所以
+ * 含非坐标片段时**明确报错**，而不是悄悄丢掉——被静默丢弃的途经点会让用户
+ * 拿到一条"没经过我想去的地方"的路线，还全然不知。
+ *
+ * @param raw - 原始参数；为空表示没有途经点。
+ * @returns 途经点坐标（按顺序）。
+ * @throws 任一一段不是 `"lng,lat"` 时抛出面向用户的中文错误。
+ */
+function parseWaypoints(raw: string | undefined): LngLat[] {
+  if (typeof raw !== 'string' || raw.trim() === '') return []
+  const points: LngLat[] = []
+  for (const chunk of raw.split(';')) {
+    const text = chunk.trim()
+    if (text === '') continue
+    const point = parseLngLat(text)
+    if (point === null) {
+      throw new Error(
+        `途经点 "${text}" 不是 "lng,lat" 坐标。途经点只支持坐标写法（可用 map_geocode 先把地名换成坐标），`
+        + '例如 waypoints="116.397428,39.90923;116.437428,39.95923"。',
+      )
+    }
+    points.push(point)
+  }
+  return points
+}
+
+/**
+ * 途经点在模型可见文本里的回显文案（`"116.397,39.909 → 116.437,39.959"`）。
+ * @param points - 已生效的途经点。
+ * @returns 回显文本；没有途经点时为空串。
+ */
+function waypointsText(points: readonly LngLat[]): string {
+  return points.map((point) => `${point[0]},${point[1]}`).join(' → ')
 }
 
 /**
@@ -173,6 +231,7 @@ async function placeLabel(
     const short = shortPlaceName(r.formatted, [r.province, r.city, r.district, r.township])
     return short === '' ? text : short
   } catch {
+    signal.throwIfAborted()
     return text
   }
 }
@@ -185,6 +244,7 @@ function routeTool(
 ) {
   const osrmProfile = mode === 'walking' ? 'walking' : mode === 'bicycling' ? 'cycling' : 'driving'
   return defineTool({
+    isConcurrencySafe: () => true,
     name,
     // 卡片语义是模型必须知道的：Web 界面里"最终答案下方的地图卡"**只镜像本回合**
     // 的路线调用。实测踩坑：模型为补全主路线被截断的分段，在回答回合里顺手算了
@@ -195,6 +255,7 @@ function routeTool(
     parameters: {
       origin: { type: 'string', required: true, description: 'Start point: an address, or "lng,lat" coordinates.' },
       destination: { type: 'string', required: true, description: 'End point: an address, or "lng,lat" coordinates.' },
+      coordinateSystem: { type: 'string', description: 'Coordinate inputs including waypoints: WGS84 (use free routing) or GCJ-02 (Amap). Defaults to active provider.' },
       waypoints: { type: 'string', description: 'Optional waypoints as "lng,lat;lng,lat" (Amap driving only).' },
       alternatives: { type: 'boolean', description: 'Request alternative routes (default false).' },
     },
@@ -204,6 +265,10 @@ function routeTool(
         additionalProperties: false,
         properties: {
           provider: { type: 'string' },
+          mode: { type: 'string' },
+          coordinateSystem: { type: 'string' },
+          fetchedAt: { type: 'string' },
+          stops: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
           distanceM: { type: 'number' },
           durationS: { type: 'number' },
           polyline: { type: 'string' },
@@ -213,6 +278,11 @@ function routeTool(
           },
           fromName: { type: 'string' },
           toName: { type: 'string' },
+          // 途经点回显。**必须在这里声明**：输出 schema 是 additionalProperties:
+          // false，工具一旦返回一个没声明的键，整次调用就以 `"value.waypoints"
+          // is not a declared property` 失败——用户拿不到任何路线，只看到一行
+          // 关于 schema 的英文错误。
+          waypoints: { type: 'string' },
           notice: { type: 'string' },
           steps: {
             type: 'array',
@@ -264,15 +334,23 @@ function routeTool(
         ]
         // 降级说明放在最前面几行：用户（和模型）必须知道这条不是高德算的，
         // 往往也意味着 amapKey 需要修。
+        const labels: Record<string, string> = { driving: '驾车', walking: '步行', bicycling: '骑行', transit: '公交' }
+        if (v.coordinateSystem) lines.push([labels[mode], v.coordinateSystem, v.provider === 'osrm' ? '估算耗时，不含实时路况 · © OpenStreetMap contributors' : '高德规划'].join(' · '))
+        if (v.fetchedAt) lines.push('数据获取时间 ' + v.fetchedAt + (v.provider === 'amap' ? '，未核实实时路况' : ''))
+        if (v.mode === 'transit') lines.push('公交换乘连线仅作示意。')
+        if (args.alternatives && !v.alternatives?.length) lines.push('数据源未提供其他方案。')
         if (v.notice) lines.push(`⚠️ ${v.notice}`)
         // 回显解析后的起终点名称。坐标入参时这两个名字是**我们按坐标反查出来的**，
         // 模型自己看不到（它的参数里只有一串数字）——实测踩坑：模型为补全分段
         // 指引而地理编码了别的路口，却拿它当了起点，于是"算出来的路线"和它想讲
         // 的完全不是一条。把真名回显出来，模型和读过程区的人都能立刻发现传错。
         if (v.fromName || v.toName) {
-          const reversed = parseLngLat(args.origin) !== null || parseLngLat(args.destination) !== null
+          const reversed = (parseLngLat(args.origin) !== null && v.fromName !== args.origin) || (parseLngLat(args.destination) !== null && v.toName !== args.destination)
           lines.push(`起终点：${v.fromName || '?'} → ${v.toName || '?'}${reversed ? '（坐标反查）' : ''}`)
         }
+        // 途经点回显：模型传了这一步却没在文本里看到它，就会以为参数被忽略，
+        // 于是再发一次同样的调用——实测那次"宕昌→扎尕那（经岷县）"正是如此。
+        if (v.waypoints) lines.push(`途经点：${v.waypoints}`)
         // 分段指引：以前固定只给前 12 步、再加一句"共 N 步"。实测这条截断**就是**
         // 一连串问题的起因——模型想回答"最后几步怎么进景区大门"，手里却只有前 12 步，
         // 于是自己去地理编码路口、再算一条分段路线来反推；那条探测路线把卡片占掉，
@@ -290,10 +368,14 @@ function routeTool(
           for (const s of v.steps.slice(v.steps.length - STEP_TAIL)) lines.push(`- ${s.instruction}`)
         }
         if (v.alternatives?.length) {
-          lines.push(`另有 ${v.alternatives.length} 条备选路线：`)
+          // 备选是"同样的起终点、数据源另外给的两条走法"。旧代码只留 paths[0]，
+          // 把高德一次就返回好的备选全丢了，模型想比较就只好再调一次同样的
+          // 起终点——那趟调用会在回合尾部多出一张重复的地图卡。
+          lines.push(`另有 ${v.alternatives.length} 条备选方案（同样的起终点，仅供参考）：`)
           for (const a of v.alternatives) {
             const aName = a.provider === 'amap' ? '高德' : 'OSRM'
-            lines.push(`  - ${aName}：${(a.distanceM / 1000).toFixed(1)} 公里 / ${mins(a.durationS)} 分钟`)
+            const aDur = a.durationS > 0 ? ` / ${mins(a.durationS)} 分钟` : ''
+            lines.push(`  - ${aName}：${(a.distanceM / 1000).toFixed(1)} 公里${aDur}`)
           }
         }
         return [{ type: 'text', text: lines.join('\n') }]
@@ -304,12 +386,25 @@ function routeTool(
       presentationMeta: (_args, value) => routeCardMeta(value as RouteValue),
     },
     async execute(args: RouteArgs, exec: ToolRunContext) {
+      exec.signal.throwIfAborted()
+      const crs = args.coordinateSystem ?? (clients.amap ? 'GCJ-02' : 'WGS84')
+      if (crs !== 'WGS84' && crs !== 'GCJ-02') throw new Error('请指定 WGS84 或 GCJ-02。')
+      const useAmap = crs === 'GCJ-02'
+      if (useAmap && !clients.amap) throw new Error('GCJ-02 坐标需要高德 Web 服务 Key，免费源请提供 WGS84 坐标。')
+      if (!useAmap && clients.amap && (!parseLngLat(args.origin) || !parseLngLat(args.destination))) {
+        throw new Error('WGS84 路线请同时提供起终点坐标，不能混用高德地名解析结果。')
+      }
+      if (mode !== 'driving' && args.waypoints?.trim()) throw new Error('仅驾车支持途经点，请分段规划。')
       let origin: LngLat
       let destination: LngLat
+      // 途经点先解析：它是纯参数校验，不通过就不该再耗任何一次上游请求。
+      const waypoints = mode === 'driving' ? parseWaypoints(args.waypoints) : []
+      if (waypoints.length > 16) throw new Error('最多支持 16 个途经点。')
       try {
         origin = parseLngLat(args.origin) ?? (await clients.resolve(args.origin, exec.signal))
         destination = parseLngLat(args.destination) ?? (await clients.resolve(args.destination, exec.signal))
       } catch (err) {
+        exec.signal.throwIfAborted()
         // 地址解析阶段失败：没有坐标就无从降级（OSRM 也要坐标），所以只能把
         // 高德的原因讲清楚，并给出"直接给坐标"这条出路。key 配错（10009）这类
         // 错误同样落在这里——裸抛错误码对用户没有意义。
@@ -322,58 +417,60 @@ function routeTool(
       // 起终点名称：模型常常先用 map_geocode 把地名换成坐标再调路线工具，
       // 那样参数里就只剩坐标。坐标入参时反查一次，卡片才显示得出地名。
       // （地名入参不打任何额外请求；反查失败退回原文。）
-      const [fromName, toName] = await Promise.all([
+      const [fromName, toName] = !useAmap ? [args.origin, args.destination] : await Promise.all([
         placeLabel(args.origin, origin, clients, exec.signal),
         placeLabel(args.destination, destination, clients, exec.signal),
       ])
       const names: PlaceNames = { fromName, toName }
 
-      // Provider priority: Amap → OSRM free fallback.
-      if (clients.amap) {
+      const stops = [origin, ...waypoints, destination]
+      function finish(result: RouteResult): RouteValue {
+        exec.signal.throwIfAborted()
+        return { ...routeValue(result, names), mode, stops,
+          ...(waypoints.length ? { waypoints: waypointsText(waypoints) } : {}) }
+      }
+      let notice = ''
+      if (useAmap && clients.amap) {
         try {
           // 公交需要 city1/city2；解析失败也走同一个 catch（下面的降级/提示逻辑
           // 对"key 错"和"配额超限"是同一套处置）。
           const city1 = mode === 'transit' ? await clients.resolveCity(args.origin, exec.signal) : undefined
           const city2 = mode === 'transit' ? await clients.resolveCity(args.destination, exec.signal) : undefined
-          const result = await clients.amap.route(origin, destination, mode, { city1, city2 }, exec.signal)
-          const out: RouteValue & { waypoints?: string } = routeValue(result, names)
-          if (args.waypoints && mode === 'driving') {
-            out.waypoints = args.waypoints.split(';').map((w) => w.trim()).filter(Boolean).join(';')
-          }
-          return out
+          const result = await clients.amap.route(
+            origin,
+            destination,
+            mode,
+            { city1, city2, waypoints, alternatives: args.alternatives === true },
+            exec.signal,
+          )
+          return finish(result)
         } catch (err) {
-          // 高德这条路走不通时，非公交模式一律降级 OSRM 免费源——不只是配额
-          // 超限。实测 issue #21：key 类型配错（10009 USERKEY_PLAT_NOMATCH）时
-          // 旧代码把高德的错误直接抛到脸上，连本来有免费兜底的驾车路线也全废，
-          // 用户看到的只是裸错误码。降级时把原因带进可见文本，否则用户会以为
-          // 一切正常、永远不知道自己的 key 是错的。
-          if (exec.signal.aborted) throw err
+          exec.signal.throwIfAborted()
           if (mode === 'transit') {
             // 公交没有免费兜底源，只能给可操作提示。
             throw new Error(
               `高德公交路线不可用（${errorText(err)}）。公交/地铁没有免费数据源，请修好 amapKey 后重试，`
-              + '或改用驾车/步行/骑行路线（这几个会自动降级到免费源）。',
+              + '或改用驾车/步行/骑行路线并提供 WGS84 坐标。',
             )
           }
-          const result = await clients.osrm!.route(origin, destination, osrmProfile, exec.signal)
-          const out: RouteValue = routeValue(result, names)
-          // 只带一句简短原因：完整的高德错误往往很长（那条 key 指引就有两行），
-          // 整段塞进降级说明会让一行提示淹没后面的分段指引。
-          out.notice = `高德不可用，已自动降级到开源免费路线源（${briefReason(err)}）。`
-          if (args.waypoints && mode === 'driving') {
-            // OSRM 不支持途经点，明确说出来而不是静默丢掉。
-            out.notice += '注：免费源不支持途经点，返回的是起终点直达路线。'
+          // Never reinterpret GCJ-02 as WGS84 in the potential offset region.
+          if (stops.some(([lng, lat]) => lng >= 72 && lng <= 138 && lat >= 0 && lat <= 56)) {
+            throw new Error(briefReason(err) + ' 为避免坐标偏移，已停止降级。请提供 WGS84 坐标并指定 coordinateSystem=WGS84，或修复高德配置。')
           }
-          return out
+          notice = '高德不可用，已自动降级到开源免费路线源（' + briefReason(err) + '）。'
         }
       }
-
-      // Fallback: OSRM (driving/walking/cycling only; no transit).
-      if (mode === 'transit') {
-        throw new Error('公交路线需要高德 key。请在插件配置中设置 amapKey（https://console.amap.com/dev/key/app）。')
+      if (mode === 'transit') throw new Error('公交路线需要高德 Web 服务 amapKey 和 GCJ-02 坐标或地址（https://console.amap.com/dev/key/app）。')
+      exec.signal.throwIfAborted()
+      let result: RouteResult
+      try {
+        result = await clients.osrm!.route(origin, destination, osrmProfile, exec.signal, waypoints)
+      } catch (err) {
+        exec.signal.throwIfAborted()
+        if (!notice) throw err
+        throw new Error(notice + '免费路线也不可用：' + errorText(err))
       }
-      const result = await clients.osrm!.route(origin, destination, osrmProfile, exec.signal)
-      return routeValue(result, names)
+      return { ...finish(result), ...(notice ? { notice } : {}) }
     },
   })
 }

@@ -27,6 +27,7 @@ export interface GeocodeClients {
  */
 function geocodeValue(r: GeocodeResult): {
   provider: string
+  coordinateSystem: string
   formatted: string
   location: GeocodeResult['location']
   city?: string
@@ -34,6 +35,7 @@ function geocodeValue(r: GeocodeResult): {
 } {
   return {
     provider: r.provider,
+    coordinateSystem: r.provider === 'amap' ? 'GCJ-02' : 'WGS84',
     formatted: r.formatted,
     location: r.location,
     ...(r.city !== undefined ? { city: r.city } : {}),
@@ -44,6 +46,7 @@ function geocodeValue(r: GeocodeResult): {
 export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disposers: Array<() => void> = []): void {
   disposers.push(ctx.tools.register(
     defineTool({
+      isConcurrencySafe: () => true,
       name: 'map_geocode',
       description: '把地址文本转换为经纬度坐标。支持中文地址、模糊地址。',
       parameters: {
@@ -55,6 +58,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
           additionalProperties: false,
           properties: {
             provider: { type: 'string' },
+            coordinateSystem: { type: 'string' },
             formatted: { type: 'string' },
             location: {
               type: 'array',
@@ -65,16 +69,17 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
           },
         },
         render: (_args, value) => {
-          const v = value as { provider: string; formatted: string; location: number[]; city?: string; district?: string }
+          const v = value as { coordinateSystem?: string; provider: string; formatted: string; location: number[]; city?: string; district?: string }
           const name = v.provider === 'amap' ? '高德' : v.provider === 'nominatim' ? 'Nominatim(OSM)' : v.provider === 'photon' ? 'Photon(OSM)' : 'inline'
           const area = v.city ? `（${v.city}${v.district ? ` ${v.district}` : ''}）` : ''
           return [{
             type: 'text',
-            text: `${name} 解析 "${v.formatted}" → 经纬度 ${v.location[0]}, ${v.location[1]}${area}`,
+            text: `${name}${v.coordinateSystem ? ' (' + v.coordinateSystem + ')' : ''} 解析 "${v.formatted}" → 经纬度 ${v.location[0]}, ${v.location[1]}${area}`,
           }]
         },
       },
       async execute(args: { address: string }, exec: ToolRunContext) {
+        exec.signal.throwIfAborted()
         const coord = parseLngLat(args.address)
         if (coord) {
           // Input already looks like coordinates — return as-is.
@@ -92,6 +97,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
             const r = await clients.photon.geocode(args.address, exec.signal)
             return geocodeValue(r)
           } catch (err) {
+            exec.signal.throwIfAborted()
             lastError = err instanceof Error ? err.message : String(err)
           }
         }
@@ -100,16 +106,18 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
             const r = await clients.nominatim.geocode(args.address, exec.signal)
             return geocodeValue(r)
           } catch (err) {
+            exec.signal.throwIfAborted()
             lastError = err instanceof Error ? err.message : String(err)
           }
         }
-        throw new Error(`免费数据源无法可靠解析中文地址："${args.address}"（${lastError}）。请直接提供 "lng,lat" 坐标，或在插件配置中设置高德 amapKey（https://console.amap.com/dev/key/app）。`)
+        throw new Error(`免费数据源无法可靠解析该地址："${args.address}"（${lastError}）。请直接提供 "lng,lat" 坐标，或在插件配置中设置高德 amapKey（https://console.amap.com/dev/key/app）。`)
       },
     }),
   ))
 
   disposers.push(ctx.tools.register(
     defineTool({
+      isConcurrencySafe: () => true,
       name: 'map_reverse_geocode',
       description: '把经纬度坐标转换为结构化地址（含城市、区县）。',
       parameters: {
@@ -121,6 +129,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
           additionalProperties: false,
           properties: {
             provider: { type: 'string' },
+            coordinateSystem: { type: 'string' },
             formatted: { type: 'string' },
             location: {
               type: 'array',
@@ -131,12 +140,13 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
           },
         },
         render: (_args, value) => {
-          const v = value as { provider: string; formatted: string; location: number[]; city?: string; district?: string }
+          const v = value as { coordinateSystem?: string; provider: string; formatted: string; location: number[]; city?: string; district?: string }
           const name = v.provider === 'amap' ? '高德' : v.provider === 'nominatim' ? 'Nominatim(OSM)' : v.provider === 'photon' ? 'Photon(OSM)' : '未知'
-          return [{ type: 'text', text: `${name}：${v.formatted}` }]
+          return [{ type: 'text', text: `${name}${v.coordinateSystem ? ' (' + v.coordinateSystem + ')' : ''}：${v.formatted}` }]
         },
       },
       async execute(args: { location: string }, exec: ToolRunContext) {
+        exec.signal.throwIfAborted()
         const coord = parseLngLat(args.location)
         if (!coord) throw new Error(`无效的经纬度格式：${args.location}（应为 "lng,lat"）`)
         if (clients.amap) {
@@ -149,6 +159,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
             const r = await clients.photon.reverseGeocode(coord, exec.signal)
             return geocodeValue(r)
           } catch (err) {
+            exec.signal.throwIfAborted()
             lastError = err instanceof Error ? err.message : String(err)
           }
         }
@@ -157,6 +168,7 @@ export function registerGeocodeTools(ctx: Context, clients: GeocodeClients, disp
             const r = await clients.nominatim.reverseGeocode(coord, exec.signal)
             return geocodeValue(r)
           } catch (err) {
+            exec.signal.throwIfAborted()
             lastError = err instanceof Error ? err.message : String(err)
           }
         }
