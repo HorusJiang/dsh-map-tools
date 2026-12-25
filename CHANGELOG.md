@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- 插件图标、配置页和官网统一使用朱红色「径」印记。官网和中英文使用说明新增插件页搜索安装指引及北京路线示例。
+
 ## [0.8.0] - 2026-12-25
 
 ### Changed

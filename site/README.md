@@ -1,8 +1,6 @@
 # site/ — 插件门户页（静态，GitHub Pages 自动部署）
 
-`index.html` 是 dsh-map-tools 的展示页：**banner 雾湖原图**打头，往下只有四块——一句主张 + 安装命令、
-一张回合尾部地图卡片的实拍、三件能力、页脚。**刻意不堆信息**：没有工具表、没有架构图、没有 FAQ，
-细节都在 README 里。本地双击可以打开，线上地址是 **https://horusjiang.github.io/dsh-map-tools/**
+`index.html` 是 dsh-map-tools 的展示页，包含搜索安装、北京路线对比、高德配置和实机截图。演示数据取自 v0.8.0 的北京三模式实测，按步行、骑行、驾车排列，页面不请求地图接口。本地双击可以打开，线上地址是 **https://horusjiang.github.io/dsh-map-tools/**
 （2026-09-30 上线）。它**不是插件运行的一部分**，与 npm 包、工具注册、配置卡都无关——
 `lib/` 和 `client/` 不需要它。
 
