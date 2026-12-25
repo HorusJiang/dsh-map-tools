@@ -33,6 +33,8 @@ Compare routes, look up addresses and find nearby places in [DeepSeek Harness](h
 
 **Search and install.** Open **Plugins → Discover** in DeepSeek Harness. Search for **dsh-map-tools**, select the plugin by HorusJiang, then click **Install**. Enable it or restart when prompted.
 
+Some versions require enabling **Custom plugin index** under **Experimental plugins**. Search results depend on your [configured indexes](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md).
+
 If Discover is unavailable or the search returns no results, choose **Add plugin** and enter `dsh-map-tools`. To upgrade from 0.7.x, enter `dsh-map-tools@^0.8.0`. The old version range stops at the minor version boundary.
 
 **Command line** — Pick the profile you use.
