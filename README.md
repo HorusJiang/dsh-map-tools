@@ -33,6 +33,8 @@
 
 **直接搜索安装**。打开 DeepSeek Harness 侧边栏的「插件」，在「发现」中搜索 **`dsh-map-tools`**，选中 HorusJiang 的插件，点击「安装」，按提示启用或重启。
 
+部分版本要先在「插件」→「实验性插件」里开启「自定义插件索引」，才会出现「发现」。搜索范围取决于[已添加的索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
+
 没有「发现」或搜不到？点「添加插件」，在「包名或地址」中填 `dsh-map-tools`。已经装了 0.7.x 的用户请填 `dsh-map-tools@^0.8.0`，旧版的版本范围不会自动跨到 0.8.x。
 
 **命令行**按使用的客户端选择一条命令。
