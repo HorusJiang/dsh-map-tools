@@ -1,182 +1,155 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dsh-map-tools — DeepSeek Harness 地图与路径规划插件</title>
-<meta name="description" content="给 DeepSeek Harness 的地图与路径规划原生工具：驾车 / 公交 / 步行 / 骑行路线、地理编码、逆地理编码、POI 搜索。模型直接调用，不需要 MCP；算出来的路线会画成真地图卡片，出现在回答的下方。">
-<meta name="theme-color" content="#F7F5F0">
-<meta property="og:type" content="website">
-<meta property="og:title" content="dsh-map-tools — 湖山千里 · 一径相通">
-<meta property="og:description" content="路线，画在回答里。地图与路径规划原生工具，不是 MCP；算出来的路线画成真地图卡片。">
-<meta property="og:image" content="assets/banner.jpg">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dsh-map-tools · DeepSeek Harness 地图与路线规划</title>
+<meta name="description" content="在 DeepSeek Harness 插件页搜索 dsh-map-tools，比较驾车、骑行和步行路线。免 Key 可用坐标问路，配置高德后可查询中文地址、公交和附近商家。">
+<meta property="og:title" content="dsh-map-tools · 湖山千里，一径相通">
+<meta property="og:image" content="https://horusjiang.github.io/dsh-map-tools/assets/banner.jpg">
+<meta property="og:url" content="https://horusjiang.github.io/dsh-map-tools/">
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <style>
-*,*::before,*::after{box-sizing:border-box}
-:root{
-  --paper:#F7F5F0; --paper-2:#FFFEFB; --ink:#17212B; --ink-2:#5C6874; --ink-3:#8B949E;
-  --line:rgba(23,33,43,.12); --seal:#C8402F; --gold:#B08A4A; --lake:#2E7D8F;
-  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
-  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",STSong,SimSun,Georgia,serif;
-  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
-}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.75;-webkit-font-smoothing:antialiased}
-img{max-width:100%;display:block}
-a{color:inherit;text-decoration:none}
-.wrap{width:min(100% - 48px,960px);margin-inline:auto}
-
-/* header */
-header{padding:22px 0}
-.bar{display:flex;align-items:center;gap:12px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:.01em}
-.brand img{width:22px;height:22px;border-radius:6px}
-.brand span{font-size:15px}
-.nav{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:13.5px;color:var(--ink-2)}
-.nav a:hover{color:var(--seal)}
-.nav .solid{color:var(--ink);border-bottom:1px solid var(--line);padding-bottom:2px}
-.nav .solid:hover{border-color:var(--seal)}
-
-/* banner */
-.banner{margin:0}
-.banner img{width:100%;height:auto}
-
-/* lede */
-.lede{padding:52px 0 8px}
-h1{font-family:var(--serif);font-weight:600;font-size:clamp(32px,5.6vw,50px);line-height:1.24;letter-spacing:.01em;margin:0}
-.lede p.lead{margin:20px 0 0;max-width:44em;color:var(--ink-2);font-size:16.5px}
-.cmd{margin:32px 0 0;display:flex;align-items:center;gap:14px;flex-wrap:wrap;max-width:100%}
-/* min-width:0 keeps the nowrap command from forcing the flex row wider than the page */
-.cmd code{flex:0 1 auto;min-width:0;font-family:var(--mono);font-size:13.5px;background:var(--paper-2);border:1px solid var(--line);border-radius:10px;padding:12px 16px;color:#243244;white-space:nowrap;overflow-x:auto;max-width:100%}
-.cmd code b{color:var(--ink-3);font-weight:400}
-.copy{font:inherit;font-size:13px;color:var(--ink-2);background:none;border:1px solid var(--line);border-radius:9px;padding:10px 14px;cursor:pointer;transition:border-color .15s,color .15s}
-.copy:hover{border-color:var(--seal);color:var(--seal)}
-.note{margin:18px 0 0;font-size:13.5px;color:var(--ink-3)}
-.note code{font-family:var(--mono);font-size:12.5px;color:var(--ink-2)}
-.note a{color:var(--lake);border-bottom:1px solid rgba(46,125,143,.3)}
-.note a:hover{border-color:var(--lake)}
-
-/* shot */
-.shot{margin:64px 0 0;background:#0F1620;padding:clamp(28px,5vw,56px) 0}
-.shot .wrap{display:grid;gap:22px}
-.shot img{border-radius:12px;box-shadow:0 22px 60px rgba(0,0,0,.45)}
-.shot figcaption{margin:0;color:#9DAABC;font-size:13.5px;text-align:center}
-.shot figcaption b{color:#E4E9F0;font-weight:500}
-
-/* three */
-.three{padding:64px 0 8px}
-.three ul{list-style:none;margin:0;padding:0;display:grid;gap:38px}
-.three li{display:grid;grid-template-columns:26px 1fr;gap:18px;align-items:start}
-.three svg{width:26px;height:26px;margin-top:3px}
-.three h2{font-family:var(--serif);font-weight:600;font-size:19px;margin:0 0 6px}
-.three p{margin:0;color:var(--ink-2);font-size:15px}
-.three em{font-style:normal;color:var(--ink);border-bottom:1px solid rgba(200,64,47,.35)}
-
-/* footer */
-footer{margin-top:72px;padding:26px 0 40px;border-top:1px solid var(--line)}
-.foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--ink-3)}
-.foot .ver{font-family:var(--mono);font-size:12px;color:var(--ink-2);border:1px solid var(--line);border-radius:99px;padding:3px 10px}
-.foot .links{margin-left:auto;display:flex;gap:16px}
-.foot .links a:hover{color:var(--seal)}
-
-@media (max-width:640px){
-  .wrap{width:calc(100% - 36px)}
-  .nav{gap:14px}
-  .nav .en{display:none}
-  .lede{padding:36px 0 0}
-  .three li{grid-template-columns:22px 1fr;gap:14px}
-  .foot .links{margin-left:0;width:100%}
-}
+:root{--ink:#193835;--jade:#21665f;--muted:#506963;--rule:#d2dbd3;--red:#ac3426;--serif:Georgia,"Songti SC",SimSun,serif}
+*{box-sizing:border-box}
+body{margin:0;background:#f9f8f2;color:var(--ink);font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif}
+a{color:var(--jade);text-underline-offset:4px}a:hover{color:var(--red)}
+.wrap{width:min(1120px,92%);margin:auto}
+header,nav,.brand,footer,.copy,.modes,.line{display:flex;align-items:center;gap:22px}
+header,footer,.line{justify-content:space-between}
+header{height:72px}header a,.brand{text-decoration:none;color:inherit}
+.brand{gap:10px;font:bold 21px var(--serif)}nav,footer,small{font-size:14px}
+img{display:block;max-width:100%;height:auto}
+.hero{border-radius:5px;width:100%}
+section{padding:52px 2%;border-bottom:1px solid var(--rule)}
+.grid{display:grid;grid-template-columns:1fr 1.1fr;gap:7%;align-items:center}
+h1,h2{font:600 clamp(27px,3.2vw,41px)/1.35 var(--serif);margin:8px 0 16px;letter-spacing:.02em}
+p{margin:10px 0;color:var(--muted)}
+.tag{color:var(--red);font-size:13px;font-weight:650;letter-spacing:.12em}
+button{font:inherit;font-size:14px;cursor:pointer;color:white;background:var(--jade);border:1px solid transparent;border-radius:6px;padding:8px 15px;white-space:nowrap}
+button:hover{background:#134741}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #ca6a39;outline-offset:3px}
+.copy{justify-content:space-between;background:#fffef9;border:1px solid var(--rule);border-radius:9px;padding:9px 10px 9px 18px;gap:8px;margin:14px 0}
+code{font: .96em/1.45 Consolas,monospace;overflow-wrap:anywhere}
+.copy code{user-select:all;color:var(--ink)}
+.copy.primary code{font-size:20px;font-weight:bold}
+.primary button{background:var(--red)}.primary button:hover{background:#882719}
+details,small{color:var(--muted)}summary{cursor:pointer;font-size:14px;color:var(--jade)}
+details p{font-size:14px}
+blockquote{border-left:3px solid #bb4736;padding:2px 0 2px 18px;margin:24px 0 18px;line-height:1.9}
+.map{background:#fffef9;border:1px solid var(--rule);padding:20px;border-radius:12px;box-shadow:0 10px 26px #19383509}
+.modes{gap:7px}.modes button{flex:1;background:transparent;color:var(--muted);border-color:var(--rule);padding:8px 0}
+.modes button[aria-pressed=true]{background:var(--jade);color:white;border-color:var(--jade)}
+.modes button:hover{border-color:var(--jade)}
+.map svg{width:100%;display:block;background:#eef2eb;border-radius:6px;margin:15px 0 10px}
+.line{gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+#stats{color:var(--ink);font-size:18px}
+.muted{display:block;margin-top:10px;color:var(--muted);font-size:13px}
+.shot{border-radius:9px;border:1px solid var(--rule)}
+ol{padding-left:1.4em}li{margin-bottom:12px}li::marker{color:var(--red)}
+footer{padding:28px 0 40px;flex-wrap:wrap}footer .brand{font-size:17px}
+@media(max-width:780px){.grid{grid-template-columns:1fr;gap:24px}section{padding:32px 1%}nav{gap:13px}.brand{font-size:18px}header{height:60px}header nav a:first-child{display:none}.shot{max-width:min(100%,520px);margin:auto}.map{padding:12px}footer{gap:16px}.copy:not(.primary){flex-wrap:wrap}.copy.primary code{font-size:17px}button{padding:8px 11px}}
+@media(max-width:510px){h1{font-size:clamp(23px,7vw,30px)}header nav a:nth-child(2){display:none}.brand{gap:6px}.brand img{width:28px}.hero{border-radius:3px}.copy{padding:8px}.line{font-size:12px}#stats{font-size:16px}.modes button{font-size:13px}footer nav{flex-wrap:wrap}}
 </style>
 </head>
-<body>
-
+<body id="top">
+<div class="wrap">
 <header>
-  <div class="wrap bar">
-    <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="22" height="22"><span>dsh-map-tools</span></a>
-    <nav class="nav">
-      <a class="en" href="https://github.com/HorusJiang/dsh-map-tools/blob/master/README.en.md">English</a>
-      <a class="solid" href="https://github.com/HorusJiang/dsh-map-tools">GitHub</a>
-      <a class="solid" href="https://www.npmjs.com/package/dsh-map-tools">npm</a>
-    </nav>
-  </div>
+  <a class="brand" href="#top"><img src="assets/favicon.svg" width="34" height="34" alt="">dsh-map-tools</a>
+  <nav aria-label="主导航"><a href="#install">安装</a><a href="#amap">高德配置</a><a href="#demo">演示</a><a href="https://github.com/HorusJiang/dsh-map-tools">GitHub ↗</a></nav>
 </header>
-
-<figure class="banner" id="top">
-  <img src="assets/banner.svg" width="1200" height="400" alt="dsh-map-tools —— 太平湖远山，湖山千里 · 一径相通">
-</figure>
-
-<section class="lede">
-  <div class="wrap">
-    <h1>路线，画在回答里。</h1>
-    <p class="lead">给 DeepSeek Harness 的原生地图工具。模型直接调用，不需要 MCP、不需要额外的服务；算完的路线会变成一张真地图卡片，落在回答的下方。</p>
-    <div class="cmd">
-      <code id="install"><b>$</b> dsh plugin --profile web add dsh-map-tools</code>
-      <button class="copy" id="copy" type="button">复制命令</button>
-    </div>
-    <p class="note">桌面版：侧边栏「插件」→「添加插件」→ 包名填 <code>dsh-map-tools</code>。没有高德 key 也能跑驾车 / 步行 / 骑行；中文地址需要 key，<a href="https://console.amap.com/dev/key/app" target="_blank" rel="noopener">免费申请</a>。</p>
+<main>
+<img class="hero" src="assets/banner.svg" width="1200" height="400" alt="太平湖远山，湖山千里 · 一径相通">
+<section class="grid" id="install">
+  <div>
+    <span class="tag">DEEPSEEK HARNESS · 原生插件</span>
+    <h1>问一次，比较几种走法。</h1>
+    <p>在对话里查路线、看地图、找附近的店。用坐标就能查驾车、步行和骑行，无需高德 Key。</p>
+  </div>
+  <div>
+    <strong>在插件页搜索安装</strong>
+    <p>打开「插件」→「发现」，搜索下方插件名。找到 HorusJiang 发布的插件，点「安装」并启用。</p>
+    <div class="copy primary"><code>dsh-map-tools</code><button type="button" data-copy>复制插件名</button></div>
+    <details><summary>没有「发现」或搜不到？查看其他安装方式</summary>
+      <p>点「添加插件」，把插件名填入「包名或地址」。从 0.7.x 升级时填写 <code>dsh-map-tools@^0.8.0</code>。</p>
+      <p>使用 Web 版也可以从命令行安装。</p>
+      <div class="copy"><code>dsh plugin --profile web add dsh-map-tools</code><button type="button" data-copy>复制命令</button></div>
+    </details>
   </div>
 </section>
-
-<figure class="shot">
-  <div class="wrap">
-    <img src="assets/card-turn-tail.png" width="952" height="706" alt="回合尾部的地图卡片：高德真底图、蓝色路线折线、起终点标注，下面是距离、耗时与「在高德打开」深链">
-    <figcaption>答题结束后，<b>回合尾部</b>出现一张这样的卡：真底图、折线、起终点、距离与耗时，末尾是「在高德打开」。</figcaption>
+<section class="grid" id="demo">
+  <div>
+    <span class="tag">免 Key · 北京实测</span>
+    <h2>同一段路，怎么走？</h2>
+    <p>点选出行方式，看路线、距离和耗时怎么变。安装后，你也可以把这段话发给助手。</p>
+    <blockquote id="question">从 116.3913,39.9075 到 116.405,39.914，坐标是 WGS84。请在这一轮分别查步行、骑行和驾车路线，比较距离和耗时。</blockquote>
+    <button type="button" data-copy="question">复制示例提问</button>
   </div>
-</figure>
-
-<section class="three">
-  <div class="wrap">
-    <ul>
-      <li>
-        <svg viewBox="0 0 24 24" fill="none" stroke="#C8402F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19c4-7 6 3 9-6"/><circle cx="4" cy="19" r="2.2" fill="#2E7D8F" stroke="none"/><circle cx="19" cy="7" r="2.6" fill="#C8402F" stroke="none"/></svg>
-        <div>
-          <h2>真路线，真地图</h2>
-          <p>驾车、公交、步行、骑行四种走法，<em>高德真底图</em>上画折线、标起终点、算距离与耗时——不是示意图，也不是文字描述。</p>
-        </div>
-      </li>
-      <li>
-        <svg viewBox="0 0 24 24" fill="none" stroke="#C8402F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.3 7-11a7 7 0 1 0-14 0c0 4.7 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
-        <div>
-          <h2>中文地址也认</h2>
-          <p>地址转坐标、坐标转地址、周边 POI 搜索都走高德。key 只存在本机配置文件里，<em>永不回显</em>在页面、日志或模型上下文里。</p>
-        </div>
-      </li>
-      <li>
-        <svg viewBox="0 0 24 24" fill="none" stroke="#C8402F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h7M7 14h4"/></svg>
-        <div>
-          <h2>不打扰对话</h2>
-          <p>卡片整轮只在<em>回合尾部出现一次</em>，过程区不重绘；写进模型上下文的只有距离与耗时这些数字，不额外占 token。</p>
-        </div>
-      </li>
-    </ul>
+  <div class="map">
+    <div class="modes" role="group" aria-label="出行方式"><button aria-pressed="true">步行</button><button aria-pressed="false">骑行</button><button aria-pressed="false">驾车</button></div>
+    <svg viewBox="0 0 500 255" role="img" aria-label="北京路线示意图，北向上">
+      <defs><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M0 25V0H25" fill="none" stroke="#d6e4dc"/></pattern></defs>
+      <rect width="500" height="255" fill="url(#grid)"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline id="trail" stroke="#1a6964" stroke-width="5"/></g>
+      <g fill="white" stroke="white" stroke-width="2"><circle id="start" r="13" fill="#185652"/><circle id="end" r="13" fill="#bc3b2b"/></g>
+      <g fill="white" font-size="15" text-anchor="middle"><text id="from">起</text><text id="to">终</text></g>
+    </svg>
+    <div class="line"><strong id="stats" aria-live="polite"></strong><span>轨迹示意 · 非实时路况</span></div>
+    <span class="muted">样例取自 <a href="https://routing.openstreetmap.de/about.html">FOSSGIS OSRM</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap 贡献者</a> · <a href="https://www.openstreetmap.org/fixthemap">反馈地图问题</a></span>
   </div>
 </section>
-
+<section id="amap" class="grid">
+  <div>
+    <span class="tag">高德地图 · 按需开启</span>
+    <h2>直接说地名，查公交和周边。</h2>
+    <ol>
+      <li>在<a href="https://console.amap.com/dev/key/app">高德控制台</a>创建应用，选择「Web 服务」类型的 Key。</li>
+      <li>打开「插件」→「dsh-map-tools」，选择高德地图，粘贴 Key，点「测试高德 Key」。</li>
+      <li>通过后点「保存」。试着问「从北京南站坐地铁去故宫午门，哪一段要步行？」</li>
+    </ol>
+    <p>只想看交互地图？无须填 Key。展开路线卡上的「高德免 Key 地图」会把起终点和途经点发送给高德重新规划，距离和耗时可能与原路线不同。</p>
+  </div>
+  <img src="assets/card-turn-tail.png" class="shot" loading="lazy" width="952" height="706" alt="DeepSeek Harness 回答下方的高德驾车路线卡片">
+</section>
+</main>
 <footer>
-  <div class="wrap foot">
-    <span class="ver">v0.8.0</span>
-    <span>MIT © HorusJiang</span>
-    <span>本页零依赖、无外部请求</span>
-    <span class="links">
-      <a href="https://github.com/HorusJiang/dsh-map-tools/blob/master/CHANGELOG.md">更新日志</a>
-      <a href="https://github.com/HorusJiang/dsh-map-tools/issues">反馈</a>
-    </span>
-  </div>
+  <a class="brand" href="#top"><img src="assets/favicon.svg" width="26" height="26" alt="">dsh-map-tools</a>
+  <nav aria-label="项目链接"><a href="https://github.com/HorusJiang/dsh-map-tools/releases/tag/v0.8.0">v0.8.0</a><a href="https://github.com/HorusJiang/dsh-map-tools#readme">使用说明</a><a href="https://github.com/HorusJiang/dsh-map-tools/blob/master/README.en.md">English</a><a href="https://www.npmjs.com/package/dsh-map-tools">npm</a><a href="https://github.com/HorusJiang/dsh-map-tools/issues">反馈</a></nav>
 </footer>
-
+</div>
 <script>
-const btn = document.getElementById('copy');
-const cmd = document.getElementById('install');
-if (btn && cmd) {
-  btn.addEventListener('click', async () => {
-    const text = cmd.textContent.replace(/^\s*\$?\s*/, '').trim();
-    try { await navigator.clipboard.writeText(text); } catch { return; }
-    const was = btn.textContent;
-    btn.textContent = '已复制';
-    setTimeout(() => { btn.textContent = was; }, 1500);
-  });
+const samples = [{"line":[[116.39125,39.90751],[116.39122,39.90825],[116.39405,39.90833],[116.39404,39.90874],[116.395,39.90877],[116.39498,39.9092],[116.39539,39.91007],[116.3954,39.91021],[116.39691,39.91025],[116.39685,39.91137],[116.39899,39.91147],[116.39904,39.91165],[116.39907,39.91194],[116.39921,39.91197],[116.40052,39.912],[116.40054,39.91161],[116.40503,39.91179],[116.40503,39.91236],[116.40496,39.914]],"distanceM":1904.8,"durationS":1525.7},{"line":[[116.39125,39.90751],[116.3912,39.90883],[116.39114,39.90883],[116.39112,39.90917],[116.39103,39.91135],[116.39197,39.91138],[116.39193,39.91221],[116.39198,39.9123],[116.39205,39.91232],[116.39539,39.91243],[116.39544,39.91246],[116.39546,39.91253],[116.39541,39.91354],[116.39548,39.91373],[116.3974,39.9138],[116.39904,39.91383],[116.40027,39.91389],[116.40084,39.91388],[116.40099,39.91393],[116.40255,39.91399],[116.40474,39.91404],[116.40496,39.91407],[116.40496,39.914]],"distanceM":1875.1,"durationS":655.3},{"line":[[116.39136,39.90632],[116.38943,39.90626],[116.38944,39.90602],[116.39668,39.90625],[116.39747,39.90635],[116.40056,39.90645],[116.40041,39.90661],[116.40055,39.90911],[116.40058,39.91073],[116.40049,39.91251],[116.40038,39.91388],[116.40084,39.91388],[116.40099,39.91393],[116.40474,39.91404],[116.40498,39.91407]],"distanceM":2368.9,"durationS":171.7}]
+const el = id => document.getElementById(id)
+const buttons = [...document.querySelectorAll('.modes button')]
+const all = samples.flatMap(s => s.line)
+const bounds = i => [Math.min(...all.map(p=>p[i])), Math.max(...all.map(p=>p[i]))]
+const [west,east] = bounds(0), [south,north] = bounds(1)
+const aspect = Math.cos((north+south)*Math.PI/360)
+const scale = Math.min(450/(east-west)/aspect,205/(north-south))
+function show(i){
+  const s = samples[i]
+  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+  const pts = s.line.map(([x,y])=>[250+(x-(west+east)/2)*scale*aspect,127.5-(y-(north+south)/2)*scale])
+  el('trail').setAttribute('points',pts.map(p=>p.join(',')).join(' '))
+  function mark(dot,label,[x,y]){
+    el(dot).setAttribute('cx',x); el(dot).setAttribute('cy',y)
+    el(label).setAttribute('x',x); el(label).setAttribute('y',y+5)
+  }
+  mark('start','from',pts[0]); mark('end','to',pts[pts.length-1])
+  el('stats').textContent=buttons[i].textContent+' · '+(s.distanceM/1000).toFixed(1)+' 公里 · 约 '+Math.round(s.durationS/60)+' 分钟'
 }
+buttons.forEach((b,i)=>b.onclick=()=>show(i))
+show(0)
+document.querySelectorAll('[data-copy]').forEach(b=>{
+  const original=b.textContent
+  let timer
+  b.onclick=async()=>{
+    const target=b.dataset.copy?el(b.dataset.copy):b.previousElementSibling
+    try{await navigator.clipboard.writeText(target.textContent);b.textContent='已复制'}
+    catch{const range=document.createRange();range.selectNodeContents(target);const sel=getSelection();sel.removeAllRanges();sel.addRange(range);b.textContent='请手动复制'}
+    clearTimeout(timer);timer=setTimeout(()=>b.textContent=original,2000)
+  }
+})
 </script>
 </body>
 </html>

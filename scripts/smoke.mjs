@@ -82,5 +82,10 @@ if (absent.length) {
   console.error('MISSING site assets:', absent.join(', '))
   process.exit(1)
 }
+for (const [source, copy] of [['icon.svg', 'favicon.svg'], ['assets/banner.svg', 'banner.svg']]) {
+  if (!fs.readFileSync(path.join(pkgRoot, source)).equals(fs.readFileSync(path.join(siteDir, 'assets', copy)))) {
+    throw new Error('Site branding differs from ' + source)
+  }
+}
 console.log(`OK: portal page references ${new Set(refs).size} local assets, all present`)
 process.exit(0)
