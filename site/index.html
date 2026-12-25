@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>dsh-map-tools · DeepSeek Harness 地图与路线规划</title>
-<meta name="description" content="在 DeepSeek Harness 插件页搜索 dsh-map-tools，比较驾车、骑行和步行路线。免 Key 可用坐标问路，配置高德后可查询中文地址、公交和附近商家。">
+<meta name="description" content="在 DeepSeek Harness 插件页搜索 dsh-map-tools，比较驾车、骑行和步行路线。在高德地图上试走北京站到王府井，查看插件安装和地名问路示例。">
 <meta property="og:title" content="dsh-map-tools · 湖山千里，一径相通">
 <meta property="og:image" content="https://horusjiang.github.io/dsh-map-tools/assets/banner.jpg">
 <meta property="og:url" content="https://horusjiang.github.io/dsh-map-tools/">
@@ -41,10 +41,12 @@ blockquote{border-left:3px solid #bb4736;padding:2px 0 2px 18px;margin:24px 0 18
 .modes{gap:7px}.modes button{flex:1;background:transparent;color:var(--muted);border-color:var(--rule);padding:8px 0}
 .modes button[aria-pressed=true]{background:var(--jade);color:white;border-color:var(--jade)}
 .modes button:hover{border-color:var(--jade)}
-.map svg{width:100%;display:block;background:#eef2eb;border-radius:6px;margin:15px 0 10px}
-.line{gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
-#stats{color:var(--ink);font-size:18px}
-.muted{display:block;margin-top:10px;color:var(--muted);font-size:13px}
+#demo{grid-template-columns: .85fr 1.35fr;gap:5%}
+.map iframe{display:block;width:100%;height:430px;border:0;margin:14px 0;border-radius:6px;background:#f4f5ee;color-scheme:light}
+.line{gap:8px;flex-wrap:wrap;font-size:14px;color:var(--muted)}
+.map .line a{white-space:nowrap}
+#demo small{display:block;margin-top:14px}
+@media(max-width:900px){#demo{grid-template-columns:1fr;gap:22px} .map iframe{height:390px}}
 .shot{border-radius:9px;border:1px solid var(--rule)}
 ol{padding-left:1.4em}li{margin-bottom:12px}li::marker{color:var(--red)}
 footer{padding:28px 0 40px;flex-wrap:wrap}footer .brand{font-size:17px}
@@ -64,7 +66,7 @@ footer{padding:28px 0 40px;flex-wrap:wrap}footer .brand{font-size:17px}
   <div>
     <span class="tag">DEEPSEEK HARNESS · 原生插件</span>
     <h1>问一次，比较几种走法。</h1>
-    <p>在对话里查路线、看地图、找附近的店。用坐标就能查驾车、步行和骑行，无需高德 Key。</p>
+    <p>在对话里查路线、看地图、找附近的店。配置高德后，直接说出发地和目的地就能问路。</p>
   </div>
   <div>
     <strong>在插件页搜索安装</strong>
@@ -80,23 +82,22 @@ footer{padding:28px 0 40px;flex-wrap:wrap}footer .brand{font-size:17px}
 </section>
 <section class="grid" id="demo">
   <div>
-    <span class="tag">免 Key · 北京实测</span>
-    <h2>同一段路，怎么走？</h2>
-    <p>点选出行方式，看路线、距离和耗时怎么变。安装后，你也可以把这段话发给助手。</p>
-    <blockquote id="question">从 116.3913,39.9075 到 116.405,39.914，坐标是 WGS84。请在这一轮分别查步行、骑行和驾车路线，比较距离和耗时。</blockquote>
+    <span class="tag">高德地图 · 北京</span>
+    <h2>从北京站到王府井</h2>
+    <p>以两地的地铁站为起终点，切换出行方式，看看高德推荐哪条路。</p>
+    <blockquote id="question">从北京站到王府井，走路要多久？骑车能省多少时间？</blockquote>
     <button type="button" data-copy="question">复制示例提问</button>
+    <small>本页看地图无需 Key。在助手里直接用中文地名问路，请先<a href="#amap">配置高德 Web 服务 Key</a>。</small>
   </div>
   <div class="map">
-    <div class="modes" role="group" aria-label="出行方式"><button aria-pressed="true">步行</button><button aria-pressed="false">骑行</button><button aria-pressed="false">驾车</button></div>
-    <svg viewBox="0 0 500 255" role="img" aria-label="北京路线示意图，北向上">
-      <defs><pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M0 25V0H25" fill="none" stroke="#d6e4dc"/></pattern></defs>
-      <rect width="500" height="255" fill="url(#grid)"/>
-      <g fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline id="trail" stroke="#1a6964" stroke-width="5"/></g>
-      <g fill="white" stroke="white" stroke-width="2"><circle id="start" r="13" fill="#185652"/><circle id="end" r="13" fill="#bc3b2b"/></g>
-      <g fill="white" font-size="15" text-anchor="middle"><text id="from">起</text><text id="to">终</text></g>
-    </svg>
-    <div class="line"><strong id="stats" aria-live="polite"></strong><span>轨迹示意 · 非实时路况</span></div>
-    <span class="muted">样例取自 <a href="https://routing.openstreetmap.de/about.html">FOSSGIS OSRM</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap 贡献者</a> · <a href="https://www.openstreetmap.org/fixthemap">反馈地图问题</a></span>
+    <div class="modes" role="group" aria-label="出行方式">
+      <button data-mode="walk" aria-pressed="true">步行</button>
+      <button data-mode="ride" aria-pressed="false">骑行</button>
+      <button data-mode="car" aria-pressed="false">驾车</button>
+      <button data-mode="bus" aria-pressed="false">公交</button>
+    </div>
+    <iframe id="route" title="北京站地铁站到王府井地铁站 · 高德步行路线" loading="lazy" referrerpolicy="no-referrer"></iframe>
+    <div class="line"><span>北京站地铁站 → 王府井地铁站</span><a id="amap-link" href="https://www.amap.com/" target="_blank" rel="noopener noreferrer">在高德打开 ↗</a></div>
   </div>
 </section>
 <section id="amap" class="grid">
@@ -119,28 +120,21 @@ footer{padding:28px 0 40px;flex-wrap:wrap}footer .brand{font-size:17px}
 </footer>
 </div>
 <script>
-const samples = [{"line":[[116.39125,39.90751],[116.39122,39.90825],[116.39405,39.90833],[116.39404,39.90874],[116.395,39.90877],[116.39498,39.9092],[116.39539,39.91007],[116.3954,39.91021],[116.39691,39.91025],[116.39685,39.91137],[116.39899,39.91147],[116.39904,39.91165],[116.39907,39.91194],[116.39921,39.91197],[116.40052,39.912],[116.40054,39.91161],[116.40503,39.91179],[116.40503,39.91236],[116.40496,39.914]],"distanceM":1904.8,"durationS":1525.7},{"line":[[116.39125,39.90751],[116.3912,39.90883],[116.39114,39.90883],[116.39112,39.90917],[116.39103,39.91135],[116.39197,39.91138],[116.39193,39.91221],[116.39198,39.9123],[116.39205,39.91232],[116.39539,39.91243],[116.39544,39.91246],[116.39546,39.91253],[116.39541,39.91354],[116.39548,39.91373],[116.3974,39.9138],[116.39904,39.91383],[116.40027,39.91389],[116.40084,39.91388],[116.40099,39.91393],[116.40255,39.91399],[116.40474,39.91404],[116.40496,39.91407],[116.40496,39.914]],"distanceM":1875.1,"durationS":655.3},{"line":[[116.39136,39.90632],[116.38943,39.90626],[116.38944,39.90602],[116.39668,39.90625],[116.39747,39.90635],[116.40056,39.90645],[116.40041,39.90661],[116.40055,39.90911],[116.40058,39.91073],[116.40049,39.91251],[116.40038,39.91388],[116.40084,39.91388],[116.40099,39.91393],[116.40474,39.91404],[116.40498,39.91407]],"distanceM":2368.9,"durationS":171.7}]
 const el = id => document.getElementById(id)
-const buttons = [...document.querySelectorAll('.modes button')]
-const all = samples.flatMap(s => s.line)
-const bounds = i => [Math.min(...all.map(p=>p[i])), Math.max(...all.map(p=>p[i]))]
-const [west,east] = bounds(0), [south,north] = bounds(1)
-const aspect = Math.cos((north+south)*Math.PI/360)
-const scale = Math.min(450/(east-west)/aspect,205/(north-south))
-function show(i){
-  const s = samples[i]
-  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
-  const pts = s.line.map(([x,y])=>[250+(x-(west+east)/2)*scale*aspect,127.5-(y-(north+south)/2)*scale])
-  el('trail').setAttribute('points',pts.map(p=>p.join(',')).join(' '))
-  function mark(dot,label,[x,y]){
-    el(dot).setAttribute('cx',x); el(dot).setAttribute('cy',y)
-    el(label).setAttribute('x',x); el(label).setAttribute('y',y+5)
-  }
-  mark('start','from',pts[0]); mark('end','to',pts[pts.length-1])
-  el('stats').textContent=buttons[i].textContent+' · '+(s.distanceM/1000).toFixed(1)+' 公里 · 约 '+Math.round(s.durationS/60)+' 分钟'
+const buttons = document.querySelectorAll('[data-mode]')
+// GCJ-02 station locations from Amap's Beijing subway map.
+const endpoints = 'from=116.427287,39.904983,' + encodeURIComponent('北京站地铁站') +
+  '&to=116.411571,39.908069,' + encodeURIComponent('王府井地铁站')
+function show(button) {
+  const mode = button.dataset.mode
+  const url = 'https://www.amap.com/ssr/embed/dir?' + endpoints + '&platform=pc&type=' + mode
+  buttons.forEach(b => b.setAttribute('aria-pressed', b === button))
+  el('route').title = '北京站地铁站到王府井地铁站 · 高德' + button.textContent + '路线'
+  el('amap-link').href = url
+  el('route').src = url
 }
-buttons.forEach((b,i)=>b.onclick=()=>show(i))
-show(0)
+buttons.forEach(button => button.onclick = () => show(button))
+show(buttons[0])
 document.querySelectorAll('[data-copy]').forEach(b=>{
   const original=b.textContent
   let timer

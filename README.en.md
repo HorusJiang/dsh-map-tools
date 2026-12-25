@@ -19,11 +19,11 @@ Compare routes, look up addresses and find nearby places in [DeepSeek Harness](h
 
 ## Try a route
 
-**Without an API key**, paste this example into a chat after installation. Both points are in Beijing.
+[Explore Beijing Railway Station to Wangfujing on Amap](https://horusjiang.github.io/dsh-map-tools/#demo) without a key. Switch between walking, cycling, driving and public transit to see each route and estimated time.
 
-> Compare walking, cycling and driving from 116.3913,39.9075 to 116.405,39.914. Use WGS84 coordinates and query all three modes in this turn. Show the distance and estimated time for each.
+After you [set up an Amap Web Service key](#set-up-amap) in DeepSeek Harness, try asking by place name.
 
-**With an Amap Web Service key**, try place names, public transport or nearby businesses.
+> How long would it take to walk from Beijing Railway Station to Wangfujing? How much time would I save by bike?
 
 > Compare the subway and a taxi from Beijing South Railway Station to the Meridian Gate of the Forbidden City. Where would I need to walk?
 
@@ -71,7 +71,7 @@ Ask for several modes in the same turn using the same provider and stops. Switch
 
 **Original route.** These are the distance and time the assistant receives. Amap routes use a static map when available. Free routes show the returned track as a sketch. Without geometry you get text only. Transit connections can be schematic.
 
-**Interactive preview.** Expanding the [Amap embed](https://lbs.amap.com/api/uri-api/guide/embedded-map/embedded-route) sends the stops to Amap for a new route. Its estimates can differ and do not replace the assistant’s results. In one run of the Beijing example, the free service estimated 11 minutes by bike and Amap estimated 16.
+**Interactive preview.** Expanding the [Amap embed](https://lbs.amap.com/api/uri-api/guide/embedded-map/embedded-route) sends the stops to Amap for a new route. Its estimates can differ and do not replace the assistant’s results.
 
 ## Troubleshooting
 
