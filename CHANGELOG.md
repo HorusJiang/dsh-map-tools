@@ -4,7 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
 ### Changed
+
+- 插件详情改用中文简介，安装包附带新版 README 引用的横幅和路线卡片图片。
+- 更新 Cordis、Schemastery、Vite 和 Node 类型依赖，升级官网部署组件。
 
 - 插件图标、配置页和官网统一使用朱红色「径」印记。官网和中英文使用说明新增插件页搜索安装指引及北京路线示例。
 

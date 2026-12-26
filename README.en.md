@@ -110,7 +110,7 @@ Hours, ratings, average spend and phone numbers appear when available. Nearby se
 
 - [FOSSGIS](https://routing.openstreetmap.de/about.html) provides routes using [OpenStreetMap data](https://www.openstreetmap.org/copyright). Driving, walking and cycling share a one-request-per-second limit. Avoid bulk routing. Free estimates exclude live traffic.
 - Queries go to the selected services. The host fetches static maps. The browser loads interactive maps. The settings page reports whether a key is saved without returning it.
-- Profiles share `~/.dsh-map-tools/config.json` by default. Set `DSH_MAP_TOOLS_CONFIG` to change the path. File settings take precedence over matching host defaults. See [Security](SECURITY.md).
+- Profiles share `~/.dsh-map-tools/config.json` by default. Set `DSH_MAP_TOOLS_CONFIG` to change the path. File settings take precedence over matching host defaults. See [Security](https://github.com/HorusJiang/dsh-map-tools/blob/master/SECURITY.md).
 
 ## Development
 
@@ -126,7 +126,7 @@ node scripts/compare-modes.mjs
 
 Unit tests and the concurrency comparison run offline. For a live check, run `node scripts/route-health.mjs beijing` or substitute `shanghai` or `berlin`. The Amap check, `node scripts/amap-e2e.mjs`, reads `AMAP_API_KEY` from the environment.
 
-[Local development and hot reload](docs/开发-热插拔-HMR.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Releasing](RELEASING.md) · [Issues](https://github.com/HorusJiang/dsh-map-tools/issues)
+[Local development and hot reload](https://github.com/HorusJiang/dsh-map-tools/blob/master/docs/开发-热插拔-HMR.md) · [Contributing](https://github.com/HorusJiang/dsh-map-tools/blob/master/CONTRIBUTING.md) · [Changelog](https://github.com/HorusJiang/dsh-map-tools/blob/master/CHANGELOG.md) · [Releasing](https://github.com/HorusJiang/dsh-map-tools/blob/master/RELEASING.md) · [Issues](https://github.com/HorusJiang/dsh-map-tools/issues)
 
 <p align="center">
   <a href="https://github.com/topics/dsh-plugin"><img src="https://img.shields.io/badge/dsh--plugin-installable-2A6BE8?style=flat-square" alt="dsh-plugin"></a>
