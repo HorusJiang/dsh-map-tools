@@ -93,7 +93,7 @@ node scripts/check-runtime.mjs   # 构建产物能在声明的最低 Node 上加
 依赖 `dsh-tools` / `dsh-settings` 对 `Context` 的模块增强（`ctx.tools`、`ctx.settings`）。
 实测 cordis 4.0.5 → 4.1.0 会让 `tsc` 直接报 9 处 `Property 'tools' does not exist on
 type 'Context'`，即**不装任何代码就编译失败**。因此 cordis 在 devDependencies 里钉的是
-`~4.0.5`（只允许 4.0.x patch），别改回 `^`。放开上界的前提是上游两个包已适配。
+`~4.2.1`（4.2.1 已通过编译和工具注册测试，仅自动接收 4.2.x 补丁），别改回 `^`。放开上界的前提是上游两个包已适配。
 
 同理，`@deepseek-ai/*` 的 `dist-tags` 里 `latest` 未必是最新——`dsh-tools` /
 `dsh-settings` 的 `latest` 是旧的 `0.0.1-rc.1`，实际用的是 `0.1.2-rc.1`。查版本用

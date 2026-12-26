@@ -1,8 +1,8 @@
 {
   "name": "dsh-map-tools",
-  "description": "Map & routing tools for DeepSeek Harness: driving/transit/walking/bicycling route planning, geocoding, reverse geocoding and POI search via Amap (高德) or free OSM/OSRM.",
+  "description": "在 DeepSeek Harness 里用地名问路，比较步行、骑行、驾车和公交路线，查找附近的店。免 Key 查看高德地图，配置高德 Web 服务 Key 后可查公交和国内地点详情。",
   "icon": "icon.svg",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -19,6 +19,8 @@
     "lib",
     "client",
     "icon.svg",
+    "assets/banner.svg",
+    "assets/card-turn-tail.png",
     "cordis.patch.yml",
     "LICENSE"
   ],
@@ -62,9 +64,9 @@
     "@deepseek-ai/dsh-settings": ">=0.1.2-rc.1",
     "@deepseek-ai/dsh-tools": ">=0.1.2-rc.1",
     "@deepseek-ai/schemastery": "^3.19.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.4",
     "vitest": "^5.0.3"
   },
   "publishConfig": {

@@ -110,7 +110,7 @@ dsh plugin --profile desktop add dsh-map-tools
 
 - [FOSSGIS](https://routing.openstreetmap.de/about.html) 使用 [OpenStreetMap 数据](https://www.openstreetmap.org/copyright)提供驾车、步行和骑行路线。三个模式共用每秒最多一次的请求额度，不适合批量算路。免费耗时估算不含实时路况。
 - 算路和搜索会向所用服务发送必要的查询内容。高德静态地图由宿主请求，交互地图由浏览器加载。配置页只显示是否已保存 Key。
-- 配置文件 `~/.dsh-map-tools/config.json` 默认跨 profile 共享。可用 `DSH_MAP_TOOLS_CONFIG` 改路径。文件中的同名项优先于宿主配置。详见[安全说明](SECURITY.md)。
+- 配置文件 `~/.dsh-map-tools/config.json` 默认跨 profile 共享。可用 `DSH_MAP_TOOLS_CONFIG` 改路径。文件中的同名项优先于宿主配置。详见[安全说明](https://github.com/HorusJiang/dsh-map-tools/blob/master/SECURITY.md)。
 
 ## 开发
 
@@ -126,7 +126,7 @@ node scripts/compare-modes.mjs
 
 单元测试和并行对比不访问地图服务。手动实测可用 `node scripts/route-health.mjs beijing`，城市也可选 `shanghai` 或 `berlin`。高德实测脚本 `node scripts/amap-e2e.mjs` 从环境变量 `AMAP_API_KEY` 读取密钥。
 
-[本地开发与热更新](docs/开发-热插拔-HMR.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [发布流程](RELEASING.md) · [反馈问题](https://github.com/HorusJiang/dsh-map-tools/issues)
+[本地开发与热更新](https://github.com/HorusJiang/dsh-map-tools/blob/master/docs/开发-热插拔-HMR.md) · [贡献指南](https://github.com/HorusJiang/dsh-map-tools/blob/master/CONTRIBUTING.md) · [更新日志](https://github.com/HorusJiang/dsh-map-tools/blob/master/CHANGELOG.md) · [发布流程](https://github.com/HorusJiang/dsh-map-tools/blob/master/RELEASING.md) · [反馈问题](https://github.com/HorusJiang/dsh-map-tools/issues)
 
 <p align="center">
   <a href="https://github.com/topics/dsh-plugin"><img src="https://img.shields.io/badge/dsh--plugin-%E5%8F%AF%E5%AE%89%E8%A3%85-2A6BE8?style=flat-square" alt="dsh-plugin"></a>
